@@ -1,0 +1,120 @@
+# Builds and publishes a release when a version tag is pushed:
+#
+#   git tag v0.2.0      (must match `version` in Cargo.toml)
+#   git push origin v0.2.0
+#
+# The job runs the full test script, builds Anything-Setup-<version>.exe, the portable zip and
+# latest.json (scripts\release.ps1), and attaches them to a GitHub release for the tag. A tag
+# with a pre-release part (v0.2.0-rc.1) makes a pre-release, which the update check ignores.
+#
+# The programs check
+#   https://github.com/<owner>/<repo>/releases/latest/download/latest.json
+# for updates, so publishing a release is what offers it to users.
+#
+# Code signing (optional, recommended): add two repository secrets (Settings -> Secrets and
+# variables -> Actions):
+#   SIGN_PFX_BASE64    the code-signing certificate (.pfx), base64-encoded:
+#                      [Convert]::ToBase64String([IO.File]::ReadAllBytes('cert.pfx')) | Set-Clipboard
+#   SIGN_PFX_PASSWORD  its password
+# Without them the release is built unsigned (Windows SmartScreen will warn about it).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # Build inside the workspace (by default the scripts build in a folder in the user profile).
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag against Cargo.toml
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            Write-Error "Tag $env:GITHUB_REF_NAME doesn't match version $version in Cargo.toml (expected tag v$version)."
+            exit 1
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "prerelease=$(if ($version.Contains('-')) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+          $toolchain = (Select-String -Path rust-toolchain.toml -Pattern 'channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          "toolchain=$toolchain" >> $env:GITHUB_OUTPUT
+
+      - name: Install Rust ${{ steps.version.outputs.toolchain }}
+        shell: pwsh
+        run: |
+          rustup toolchain install ${{ steps.version.outputs.toolchain }} --profile minimal --component clippy,rustfmt
+          rustc --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+            ~\.cargo\git\db
+            target
+          key: release-${{ runner.os }}-${{ steps.version.outputs.toolchain }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: release-${{ runner.os }}-${{ steps.version.outputs.toolchain }}-
+
+      - name: Test, build, sign and package
+        shell: powershell
+        env:
+          SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+          SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:SIGN_PFX_BASE64) {
+            $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+            $env:ANY_SIGN_PFX = $pfx
+            $env:ANY_SIGN_PASSWORD = $env:SIGN_PFX_PASSWORD
+          } else {
+            Write-Host '::warning::No signing certificate (SIGN_PFX_BASE64 secret): the release is not signed.'
+          }
+          $repo = "https://github.com/$env:GITHUB_REPOSITORY"
+          & .\scripts\release.ps1 `
+            -BaseUrl "$repo/releases/download/$env:GITHUB_REF_NAME/" `
+            -UpdateUrl "$repo/releases/latest/download/latest.json" `
+            -Notes "What's new: $repo/releases/tag/$env:GITHUB_REF_NAME"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Remove the signing certificate
+        if: always()
+        shell: pwsh
+        run: Remove-Item (Join-Path $env:RUNNER_TEMP 'signing.pfx') -ErrorAction SilentlyContinue
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          $files = @("dist\Anything-Setup-$env:VERSION.exe", "dist\Anything-$env:VERSION-portable.zip", 'dist\latest.json')
+          foreach ($f in $files) { if (-not (Test-Path $f)) { Write-Error "missing $f"; exit 1 } }
+          # A re-run of the job replaces the files of a release it already made.
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME @files --clobber
+          } else {
+            $flags = @('--title', "Anything $env:VERSION", '--generate-notes', '--verify-tag')
+            if ($env:PRERELEASE -eq 'true') { $flags += '--prerelease' }
+            gh release create $env:GITHUB_REF_NAME @files @flags
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash $files -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" }

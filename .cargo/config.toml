@@ -1,0 +1,4 @@
+# Link the C runtime into the executables: otherwise they need VCRUNTIME140.dll, which a
+# clean Windows installation doesn't have (the program wouldn't start there at all).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

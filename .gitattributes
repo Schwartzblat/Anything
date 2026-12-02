@@ -1,0 +1,10 @@
+# Text files are stored with LF line endings and checked out with LF, whatever git is set to
+# on the machine: the built-in web page is compiled into the programs as it is in the file.
+* text=auto eol=lf
+
+# Windows scripts, and the documents that go to users as they are (Setup installs them and
+# the portable zip includes them), have Windows line endings.
+*.ps1 text eol=crlf
+/README.md text eol=crlf
+/LICENSE text eol=crlf
+/THIRD-PARTY-NOTICES.txt text eol=crlf

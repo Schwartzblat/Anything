@@ -1,0 +1,27 @@
+# Build output. The scripts build in %USERPROFILE%\.cache\anything_target; a plain
+# `cargo build` uses target\.
+/target/
+# Releases made by scripts\release.ps1.
+/dist/
+# A reference copy of voidtools Everything, kept for comparisons. Not ours to distribute.
+/original_everything/
+
+# Indexes, logs and settings written by test runs and portable copies.
+*.db
+*.db.tmp
+*.log
+Anything.ini
+portable.txt
+
+# Code-signing secrets must never be committed.
+*.pfx
+*.p12
+signing.env
+
+# Editors, tools and Windows.
+/.claude/
+/.vscode/
+/.idea/
+*.swp
+Thumbs.db
+desktop.ini

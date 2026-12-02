@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<link rel="icon" href="/favicon.ico">
+<!--INIT-->
+<style>
+:root{--bg:#f7f8fa;--panel:#fff;--fg:#1d2330;--muted:#6b7385;--line:#e4e7ee;--accent:#2563eb;--accent-soft:#e6eefc;--row:#fff;--rowalt:#fafbfd;--hover:#eef3fd;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#14161b;--panel:#1b1e25;--fg:#e6e8ee;--muted:#9097a6;--line:#2a2e38;--accent:#6b9bff;--accent-soft:#22304d;--row:#1b1e25;--rowalt:#1e222a;--hover:#253048}}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--fg);font:14px/1.4 "Segoe UI",system-ui,-apple-system,sans-serif}
+header.bar-top{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.logo{display:flex;align-items:center;gap:8px;font-weight:600;white-space:nowrap;color:var(--fg);text-decoration:none}
+.logo svg{width:24px;height:24px}
+.search{flex:1;min-width:220px;position:relative}
+.search input{width:100%;padding:9px 12px;font-size:15px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);outline:none}
+.search input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.toggles{display:flex;gap:4px}
+.toggles button{border:1px solid var(--line);background:var(--bg);color:var(--muted);border-radius:6px;padding:6px 8px;font:12px var(--mono);cursor:pointer}
+.toggles button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.bar{display:flex;justify-content:space-between;gap:12px;padding:6px 16px;color:var(--muted);font-size:12.5px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+.crumbs a{color:var(--accent);text-decoration:none}
+.crumbs a:hover{text-decoration:underline}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+thead th{position:sticky;top:var(--hdr,57px);background:var(--panel);text-align:left;font-weight:600;font-size:12.5px;color:var(--muted);padding:7px 10px;border-bottom:1px solid var(--line);cursor:pointer;user-select:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;z-index:2}
+thead th:hover{color:var(--fg)}
+thead th .arrow{font-size:10px;margin-left:4px}
+td{padding:5px 10px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+tbody tr:nth-child(even){background:var(--rowalt)}
+tbody tr:hover{background:var(--hover)}
+td.name a{color:var(--fg);text-decoration:none}
+td.name a:hover{color:var(--accent);text-decoration:underline}
+td.name a:visited{color:var(--fg)}
+td.path a{color:var(--muted);text-decoration:none}
+td.path a:hover{color:var(--accent)}
+td.size,th.size{text-align:right}
+td.size,td.date,td.dc,td.da{color:var(--muted);font-variant-numeric:tabular-nums}
+tr.up td{color:var(--muted)}
+.ic{display:inline-block;width:16px;height:16px;vertical-align:-3px;margin-right:6px}
+.c-name{width:27%}.c-path{width:31%}.c-size{width:9%}.c-date,.c-dc,.c-da{width:11%}
+body.no-dc .c-dc,body.no-dc td.dc,body.no-da .c-da,body.no-da td.da{display:none}
+.empty{padding:40px;text-align:center;color:var(--muted)}
+.err{color:#d9534f}
+body.in-folder .c-path,body.in-folder td.path{display:none}
+body.in-folder .c-name{width:46%}body.in-folder .c-size{width:10%}body.in-folder .c-date,body.in-folder .c-dc,body.in-folder .c-da{width:14.6%}
+@media (max-width:1000px){.c-da,td.da{display:none}}
+@media (max-width:720px){.c-path,td.path,.c-dc,td.dc{display:none}.logo span{display:none}
+/* Phones: size and date get the width their text needs (in percent, a 360px screen cut the date to "2026-1…"), the name the rest */
+.c-name,body.in-folder .c-name{width:auto}.c-size,body.in-folder .c-size{width:68px}.c-date,body.in-folder .c-date{width:128px}
+td,thead th{padding-left:6px;padding-right:6px}
+.search input{font-size:16px} /* smaller text makes iOS Safari zoom the page in when the box gets focus */}
+</style>
+<link rel="stylesheet" href="/main.css">
+</head>
+<body>
+<!--HEADER-->
+<header class="bar-top" id="hdr">
+  <a class="logo" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#2563eb"/><circle cx="14" cy="14" r="7" fill="none" stroke="#fff" stroke-width="3"/><path d="M19 19l7 7" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/></svg><span>{{TITLE}}</span></a>
+  <div class="search"><input id="q" type="search" aria-label="Search files and folders" placeholder="Search files and folders…  (try: *.pdf  size:>10mb  dm:today  ext:jpg;png)" autocomplete="off" spellcheck="false" autofocus></div>
+  <div class="toggles">
+    <button id="t-case" title="Match case" aria-label="Match case" aria-pressed="false">Aa</button>
+    <button id="t-ww" title="Match whole word" aria-label="Match whole word" aria-pressed="false">ab</button>
+    <button id="t-path" title="Match path" aria-label="Match path" aria-pressed="false">\</button>
+    <button id="t-regex" title="Regular expression" aria-label="Regular expression" aria-pressed="false">.*</button>
+  </div>
+</header>
+<div class="bar"><div class="crumbs" id="crumbs"></div><div id="info">&nbsp;</div></div>
+<main>
+<table>
+  <colgroup><col class="c-name"><col class="c-path"><col class="c-size"><col class="c-date"><col class="c-dc"><col class="c-da"></colgroup>
+  <thead><tr>
+    <th data-sort="name" class="c-name" tabindex="0">Name<span class="arrow"></span></th>
+    <th data-sort="path" class="c-path" tabindex="0">Path<span class="arrow"></span></th>
+    <th data-sort="size" class="size c-size" tabindex="0">Size<span class="arrow"></span></th>
+    <th data-sort="date_modified" class="c-date" tabindex="0">Date Modified<span class="arrow"></span></th>
+    <th data-sort="date_created" class="c-dc" tabindex="0">Date Created<span class="arrow"></span></th>
+    <th data-sort="date_accessed" class="c-da" tabindex="0">Date Accessed<span class="arrow"></span></th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<div class="empty" id="empty" hidden></div>
+</main>
+<!--FOOTER-->
+<script>
+(() => {
+  const INIT = window.ANY_INIT || { folder: "", allowDownload: true };
+  const PAGE = 200;
+  const $ = id => document.getElementById(id);
+  const q = $("q"), rows = $("rows"), info = $("info"), empty = $("empty"), crumbs = $("crumbs");
+  const params = new URLSearchParams(location.search);
+  const state = {
+    sort: params.get("sort") || "name",
+    asc: params.get("ascending") !== "0",
+    case: params.get("case") === "1", ww: params.get("wholeword") === "1",
+    path: params.get("path") === "1", regex: params.get("regex") === "1",
+    total: 0, loaded: 0, loading: false, seq: 0, rgen: -1, folder: INIT.folder || ""
+  };
+  q.value = params.get("search") || params.get("s") || "";
+  // Date columns the server doesn't index are hidden (older templates may lack INIT flags).
+  if (INIT.dateCreated === false) document.body.classList.add("no-dc");
+  if (INIT.dateAccessed === false) document.body.classList.add("no-da");
+  if (state.folder) {
+    document.title = state.folder + " - " + document.title;
+    document.body.classList.add("in-folder"); // every row is in this folder: no Path column
+  }
+
+  const folderIcon = '<svg class="ic" viewBox="0 0 16 16"><path fill="#e8b339" d="M1.5 3h4.2l1.5 1.5h7.3c.3 0 .5.2.5.5v8c0 .3-.2.5-.5.5h-13c-.3 0-.5-.2-.5-.5v-9.5c0-.3.2-.5.5-.5z"/></svg>';
+  const fileIcon = '<svg class="ic" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-opacity=".55" d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3"/></svg>';
+  const upIcon = '<svg class="ic" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>';
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // File system path -> page URL ("C:\a b" -> "/C:/a%20b", "\\srv\s\x" -> "/UNC/srv/s/x")
+  const toUrl = p => p.startsWith("\\\\") ? "/UNC/" + p.slice(2).split("\\").map(encodeURIComponent).join("/")
+                                          : "/" + p.split("\\").map((s, i) => i === 0 ? s : encodeURIComponent(s)).join("/");
+  const folderUrl = p => p ? toUrl(p) + "/" : "/";
+  const fmtSize = (n, dir) => { n = Number(n); if (dir && n === 0) return ""; if (n < 1024) return n + " B";
+    const u = ["KB", "MB", "GB", "TB", "PB"]; let i = -1; do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i]; };
+  const fmtDate = ft => { ft = Number(ft); if (!ft) return ""; const d = new Date(ft / 1e4 - 11644473600000);
+    const p = x => String(x).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+
+  // Identifies this page to the server: a newer search from it stops an older one.
+  const TAB = Math.random().toString(36).slice(2, 12);
+
+  // Breadcrumb: All > <volume or folder root> > each indexed subfolder. Every crumb is a page.
+  function renderCrumbs() {
+    if (!state.folder) { crumbs.innerHTML = INIT.host ? "Searching <b>" + esc(INIT.host) + "</b>" : ""; return; }
+    const root = INIT.root || state.folder;
+    let html = '<a href="/">All</a> › <a href="' + esc(folderUrl(root)) + '">' + esc(root) + "</a>";
+    if (state.folder.length > root.length) {
+      let acc = root;
+      for (const part of state.folder.slice(root.length).split("\\").filter(Boolean)) {
+        acc += "\\" + part;
+        html += ' › <a href="' + esc(folderUrl(acc)) + '">' + esc(part) + "</a>";
+      }
+    }
+    crumbs.innerHTML = html;
+  }
+
+  function updateHeaders() {
+    document.querySelectorAll("thead th").forEach(th => {
+      const on = th.dataset.sort === state.sort;
+      th.querySelector(".arrow").textContent = on ? (state.asc ? "▲" : "▼") : "";
+      th.setAttribute("aria-sort", on ? (state.asc ? "ascending" : "descending") : "none");
+    });
+    for (const k of ["case", "ww", "path", "regex"]) {
+      $("t-" + k).classList.toggle("on", state[k]);
+      $("t-" + k).setAttribute("aria-pressed", state[k]); // screen readers announce on/off
+    }
+  }
+
+  // The search text and options live in the URL, so a page can be bookmarked or shared and
+  // Back/Forward return to the same view. Typing replaces the entry instead of adding one.
+  function currentUrl() {
+    const p = new URLSearchParams();
+    if (q.value) p.set("search", q.value);
+    if (state.sort !== "name") p.set("sort", state.sort);
+    if (!state.asc) p.set("ascending", "0");
+    if (state.case) p.set("case", "1"); if (state.ww) p.set("wholeword", "1");
+    if (state.path) p.set("path", "1"); if (state.regex) p.set("regex", "1");
+    return location.pathname + (p.toString() ? "?" + p : "");
+  }
+  function saveView() {
+    // Safari throws once a page calls this more than 100 times in 30 s (fast typing): skip
+    // that save rather than abort the caller (run() would not fill the screen with rows).
+    try { history.replaceState({ any: { y: scrollY, loaded: state.loaded } }, "", currentUrl()); } catch (e) {}
+  }
+
+  async function fetchPage(offset, seq) {
+    const p = new URLSearchParams({ search: q.value.trim(), offset, count: PAGE, sort: state.sort,
+      ascending: state.asc ? 1 : 0, case: +state.case, wholeword: +state.ww, path: +state.path, regex: +state.regex, tab: TAB });
+    if (state.folder) { p.set("folder", state.folder); p.set("folders_first", "1"); }
+    // Later pages come from the same result as the first, even if the index changed since.
+    if (offset > 0 && state.rgen >= 0) p.set("gen", state.rgen);
+    const r = await fetch("/api/search?" + p, { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status + " " + r.statusText);
+    const j = await r.json();
+    return seq === state.seq ? j : null;
+  }
+
+  function rowHtml(it) {
+    const dir = it.type === "folder";
+    const full = it.path ? it.path + "\\" + it.name : it.name;
+    // Files open in this window: the browser shows what it can (images, video, audio, PDF,
+    // text) and downloads the rest. Folders are pages of their own.
+    const nameCell = dir ? `<a href="${esc(folderUrl(full))}">${folderIcon}${esc(it.name)}</a>`
+                         : (INIT.allowDownload ? `<a href="${esc(it.url)}">${fileIcon}${esc(it.name)}</a>` : fileIcon + esc(it.name));
+    const pathCell = it.path ? `<a href="${esc(folderUrl(it.path))}">${esc(it.path)}</a>` : "";
+    return `<tr><td class="name" title="${esc(full)}">${nameCell}</td><td class="path">${pathCell}</td>` +
+           `<td class="size">${fmtSize(it.size, dir)}</td><td class="date">${fmtDate(it.date_modified)}</td>` +
+           `<td class="dc">${fmtDate(it.date_created)}</td><td class="da">${fmtDate(it.date_accessed)}</td></tr>`;
+  }
+
+  function upRow() {
+    if (!state.folder) return "";
+    return `<tr class="up"><td class="name"><a href="${esc(folderUrl(INIT.parent || ""))}">${upIcon}..</a></td><td class="path"></td><td></td><td></td><td class="dc"></td><td class="da"></td></tr>`;
+  }
+
+  // A later page that failed on the server (e.g. its search timed out) has no rows and a total of 0.
+  // (A query's own errors, e.g. one invalid term, come with every page of its result.)
+  const failedPage = j => j.errors && j.errors.length > 0 && j.results.length === 0 && j.totalResults === 0;
+
+  // Add a later page. Offsets are positions in the server's result, and the server leaves out
+  // entries deleted since the result was made: advance by the page size, not by the rows
+  // received, or the next page would repeat rows.
+  function appendPage(j, offset) {
+    rows.insertAdjacentHTML("beforeend", j.results.map(rowHtml).join(""));
+    state.total = j.totalResults;
+    state.loaded = Math.min(offset + PAGE, state.total);
+    // The first page's result was no longer cached and a newer one was used: go on with it.
+    if (j.generation !== undefined) state.rgen = j.generation;
+  }
+
+  async function run(restore) {
+    const seq = ++state.seq;
+    state.loaded = 0; state.total = 0; state.loading = true;
+    updateHeaders(); renderCrumbs();
+    try {
+      const j = await fetchPage(0, seq);
+      if (!j) return;
+      state.total = j.totalResults; state.loaded = Math.min(PAGE, state.total);
+      state.rgen = j.generation === undefined ? -1 : j.generation;
+      rows.innerHTML = upRow() + j.results.map(rowHtml).join("");
+      empty.hidden = state.total > 0;
+      if (j.errors && j.errors.length) empty.innerHTML = '<span class="err">' + esc(j.errors.join("; ")) + "</span>";
+      else empty.textContent = state.folder && !q.value.trim() ? "This folder is empty" : "No results";
+      info.textContent = `${state.total.toLocaleString()} objects · ${j.searchMs.toFixed(1)} ms`;
+      // Coming back to this page without the back/forward cache: reload as many rows as were
+      // shown before and return to the same scroll position.
+      if (restore && restore.loaded > state.loaded) {
+        while (state.loaded < Math.min(restore.loaded, 20000) && state.loaded < state.total && seq === state.seq) {
+          const offset = state.loaded, page = await fetchPage(offset, seq);
+          if (!page || failedPage(page)) break;
+          appendPage(page, offset);
+        }
+      }
+      if (restore) scrollTo(0, restore.y || 0);
+    } catch (e) {
+      rows.innerHTML = upRow(); empty.hidden = false; empty.innerHTML = '<span class="err">' + esc(String(e)) + "</span>";
+    } finally {
+      if (seq === state.seq) state.loading = false;
+      saveView();
+      fill();
+    }
+  }
+
+  async function more() {
+    if (state.loading || state.loaded >= state.total) return;
+    state.loading = true;
+    const seq = state.seq, offset = state.loaded;
+    let failed = false;
+    try {
+      const j = await fetchPage(offset, seq);
+      if (!j) return;
+      if (failedPage(j)) throw new Error(j.errors.join("; "));
+      appendPage(j, offset);
+    } catch (e) { failed = true; }
+    finally { if (seq === state.seq) state.loading = false; }
+    // After a failure (server busy, down, or signed out) try again a little later: at once,
+    // the page would send requests in a tight loop for as long as the failure lasts.
+    if (failed) setTimeout(fill, 2000); else fill();
+  }
+
+  function fill() { if (document.documentElement.scrollHeight - innerHeight - scrollY < 1200) more(); }
+
+  let timer = 0, saveTimer = 0;
+  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { scrollTo(0, 0); run(); }, 90); });
+  q.addEventListener("keydown", e => { if (e.key === "Enter") { clearTimeout(timer); run(); } });
+  addEventListener("scroll", () => { fill(); clearTimeout(saveTimer); saveTimer = setTimeout(saveView, 200); }, { passive: true });
+  const setHdr = () => document.documentElement.style.setProperty("--hdr", $("hdr").offsetHeight + "px");
+  addEventListener("resize", () => { setHdr(); fill(); });
+  setHdr();
+  addEventListener("keydown", e => { if (e.key === "/" && document.activeElement !== q) { e.preventDefault(); q.focus(); q.select(); } });
+  document.querySelectorAll("thead th").forEach(th => {
+    th.addEventListener("click", () => {
+      const s = th.dataset.sort;
+      if (state.sort === s) state.asc = !state.asc; else { state.sort = s; state.asc = s === "name" || s === "path"; }
+      run();
+    });
+    // Headers are focusable (tabindex) so sorting also works from the keyboard.
+    th.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); th.click(); } });
+  });
+  for (const k of ["case", "ww", "path", "regex"]) $("t-" + k).addEventListener("click", () => { state[k] = !state[k]; run(); });
+
+  // Live refresh: search again when the index has changed since the shown result was made,
+  // once the user is looking at the top of the list. Compared with the result's own generation,
+  // so a change made while scrolled down still shows up after scrolling back up. Hidden tabs
+  // don't poll (each refresh is a full search on the server).
+  setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const s = await (await fetch("/api/status", { cache: "no-store" })).json();
+      if (state.rgen >= 0 && s.generation !== state.rgen && scrollY < 50 && !state.loading) run();
+      info.title = s.status || "";
+    } catch (e) {}
+  }, 3000);
+
+  run(history.state && history.state.any);
+})();
+</script>
+<script src="/main.js" defer></script>
+</body>
+</html>

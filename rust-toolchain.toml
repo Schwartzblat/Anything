@@ -1,0 +1,5 @@
+# The Rust version releases are built with (locally and by .github/workflows/release.yml).
+# Raise it deliberately: a newer clippy can turn up new warnings, which fail the build.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
