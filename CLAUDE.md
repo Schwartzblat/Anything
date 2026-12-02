@@ -15,9 +15,9 @@ One library crate (`anything`, `src/lib.rs`) and three executables:
 - `Anything-Setup.exe` (`src/bin/setup.rs`): installer. Builds only with `--features setup` and
   `ANY_PAYLOAD_DIR` pointing at built executables, which it embeds.
 
-`README.md` is the user documentation (features, settings, search syntax, HTTP API,
-measurements) and is installed with the program. Update it when behaviour, settings or
-commands change; the command list there mirrors `USAGE` in `any.rs`.
+`README.md` is the user documentation and is installed with the program. It is kept short on
+purpose: update it when something users see changes, but leave details to the program (the
+full command list is `USAGE` in `any.rs`; settings have their own dialogs).
 
 ## Commands
 

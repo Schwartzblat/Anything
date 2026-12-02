@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use std::path::PathBuf;
 use std::time::Instant;
 
-/// What `any` prints when it doesn't know the command (the same list is in the README).
+/// What `any` prints when it doesn't know the command (the README shows only the main ones).
 const USAGE: &str = r"usage:
   any search <query> [-n N] [--sort name|path|size|dm|dc|da|ext] [--desc] [--case] [--ww] [--path] [--regex] [--count] [--db FILE]
   any serve [--data-dir DIR] [--no-index]         run the indexer and the HTTP server without a window
