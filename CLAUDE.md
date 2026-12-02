@@ -17,7 +17,8 @@ One library crate (`anything`, `src/lib.rs`) and three executables:
 
 `README.md` is the user documentation and is installed with the program. It is kept short on
 purpose: update it when something users see changes, but leave details to the program (the
-full command list is `USAGE` in `any.rs`; settings have their own dialogs).
+full command list is `USAGE` in `any.rs`; settings have their own dialogs). A unit test
+(`config::tests::readme_example`) parses its `ini` example, so a README edit needs the tests too.
 
 ## Commands
 

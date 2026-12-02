@@ -586,13 +586,14 @@ mod tests {
         let start = readme.find("```ini\n").or_else(|| readme.find("```ini\r\n")).expect("ini example") + 7;
         let block = &readme[start..];
         let c = Config::parse(&block[..block.find("```").unwrap()]);
-        assert!(c.index_ntfs && c.quick_rescans && c.check_updates && c.index_date_created && !c.index_date_accessed);
-        assert_eq!((c.network_threads, c.update_url.as_str(), c.hotkey.as_str()), (64, BUILT_IN_UPDATE_URL, "Ctrl+Alt+F"));
-        assert_eq!(c.exclude, vec![r"C:\Windows\WinSxS".to_string(), "node_modules".to_string()]);
+        assert!(c.index_ntfs && c.elevate_on_start && c.index_date_created && !c.index_date_accessed && !c.show_icons);
+        assert_eq!(c.hotkey, "Ctrl+Alt+F");
+        assert_eq!(c.folders.len(), 1);
+        let f = &c.folders[0];
+        assert_eq!((f.path.as_str(), f.monitor, f.rescan_minutes, f.rescan_at), (r"\\nas\media", true, 0, Some(3 * 60)));
+        assert_eq!(c.exclude, vec!["node_modules".to_string()]);
         assert_eq!(c.exclude_files, "*.tmp;~$*");
-        assert_eq!((c.http_bind.as_str(), c.http_hosts.as_str(), c.http_home.as_str(), c.http_default_page.as_str()), ("0.0.0.0", "", "", ""));
-        assert_eq!(c.folders.len(), 2);
-        assert_eq!(c.bookmarks.len(), 1);
+        assert_eq!((c.http_enabled, c.http_port, c.http_username.as_str(), c.http_password.as_str()), (false, 8080, "", ""));
     }
 
     /// Files edited by hand in other encodings keep their settings (they used to load as the
