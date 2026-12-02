@@ -39,7 +39,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}\target
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check the tag against Cargo.toml
         id: version
@@ -61,7 +61,7 @@ jobs:
           rustup toolchain install ${{ steps.version.outputs.toolchain }} --profile minimal --component clippy,rustfmt
           rustc --version
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~\.cargo\registry\index

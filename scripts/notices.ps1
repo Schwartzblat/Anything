@@ -14,8 +14,9 @@ if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $env:USERPRO
 $target = 'x86_64-pc-windows-msvc'
 $root = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages[0]
 
-# What is linked into the Windows executables: normal dependencies for this target only.
-$tree = cargo tree -e normal --target $target --prefix none --format '{p}|{l}' | Sort-Object -Unique
+# What is linked into the Windows executables: normal dependencies for this target only. (Never
+# in color: CARGO_TERM_COLOR=always, as in the release workflow, colors parts of the lines.)
+$tree = cargo tree --color never -e normal --target $target --prefix none --format '{p}|{l}' | Sort-Object -Unique
 $meta = cargo metadata --format-version 1 --filter-platform $target | ConvertFrom-Json
 $crates = foreach ($line in $tree) {
     $line = $line -replace ' \(\*\)$', ''
