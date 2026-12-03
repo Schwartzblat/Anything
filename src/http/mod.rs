@@ -1227,7 +1227,24 @@ fn opened_as_named(f: &std::fs::File, path: &str) -> bool {
     }
     let fin = String::from_utf16_lossy(&buf[..len as usize]);
     let fin = fin.strip_prefix(r"\\?\").unwrap_or(&fin);
-    eq_fold(fin.as_bytes(), path.as_bytes())
+    if eq_fold(fin.as_bytes(), path.as_bytes()) {
+        return true;
+    }
+    // The path may name a folder by its short name (C:\Users\RUNNER~1\AppData\Local\Temp is the
+    // temporary folder on some machines), while the final path has the long names.
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+    let short = crate::util::long_path_w(path);
+    let mut long = vec![0u16; 1024];
+    let mut n = unsafe { GetLongPathNameW(short.as_ptr(), long.as_mut_ptr(), long.len() as u32) };
+    if n as usize >= long.len() {
+        long.resize(n as usize + 1, 0);
+        n = unsafe { GetLongPathNameW(short.as_ptr(), long.as_mut_ptr(), long.len() as u32) };
+    }
+    if n == 0 || n as usize >= long.len() {
+        return false;
+    }
+    let long = String::from_utf16_lossy(&long[..n as usize]);
+    eq_fold(fin.as_bytes(), long.strip_prefix(r"\\?\").unwrap_or(&long).as_bytes())
 }
 
 // ------------------------------------------------------------------ JSON
