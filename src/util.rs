@@ -169,6 +169,43 @@ pub fn format_local_time(t: u32) -> String {
     }
 }
 
+/// A text file's bytes as text: UTF-8 (with or without a byte order mark), UTF-16 with a byte
+/// order mark (Notepad's "Unicode"), or else the ANSI code page (older editors). Reading the
+/// last two as UTF-8 once replaced every setting of a hand-edited settings file with the
+/// defaults.
+pub fn decode_text(b: &[u8]) -> String {
+    let utf16 = |r: &[u8], be: bool| {
+        let u: Vec<u16> = r.as_chunks::<2>().0.iter().map(|&c| if be { u16::from_be_bytes(c) } else { u16::from_le_bytes(c) }).collect();
+        String::from_utf16_lossy(&u)
+    };
+    if let Some(r) = b.strip_prefix(b"\xEF\xBB\xBF") {
+        String::from_utf8_lossy(r).into_owned()
+    } else if let Some(r) = b.strip_prefix(b"\xFF\xFE") {
+        utf16(r, false)
+    } else if let Some(r) = b.strip_prefix(b"\xFE\xFF") {
+        utf16(r, true)
+    } else {
+        match std::str::from_utf8(b) {
+            Ok(s) => s.to_string(),
+            Err(_) => ansi_to_string(b),
+        }
+    }
+}
+
+fn ansi_to_string(b: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP};
+    let Ok(len) = i32::try_from(b.len()) else { return String::from_utf8_lossy(b).into_owned() };
+    unsafe {
+        let n = MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), len, std::ptr::null_mut(), 0);
+        if n <= 0 {
+            return String::from_utf8_lossy(b).into_owned();
+        }
+        let mut w = vec![0u16; n as usize];
+        let n = MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), len, w.as_mut_ptr(), n);
+        String::from_utf16_lossy(&w[..n.max(0) as usize])
+    }
+}
+
 /// 1234567 -> "1,234,567"
 pub fn thousands(n: u64) -> String {
     let s = n.to_string();

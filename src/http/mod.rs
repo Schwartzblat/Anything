@@ -20,12 +20,16 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod agent;
 mod files;
 pub mod home;
+mod json;
 
 use home::Home;
 
 const MAX_HEADER: usize = 16 * 1024;
+/// Largest request body (only MCP requests have one, and they are small).
+const MAX_BODY: usize = 1 << 20;
 /// Connections served at once (the next 256 wait their turn, the rest get "503 busy").
 const WORKERS: usize = 32;
 /// A worker thread without a connection for this long ends (they start again when needed).
@@ -509,6 +513,7 @@ struct Request {
     headers: Vec<(String, String)>,
     keep_alive: bool,
     peer: Option<IpAddr>,
+    body: Vec<u8>,
 }
 
 impl Request {
@@ -602,7 +607,37 @@ fn read_request(r: &mut BufReader<TcpStream>, idle: Duration) -> io::Result<Opti
         Some(c) if c.contains("keep-alive") => true,
         _ => version == "HTTP/1.1",
     };
-    Ok(Some(Request { method, path, query, headers, keep_alive, peer: None }))
+    Ok(Some(Request { method, path, query, headers, keep_alive, peer: None, body: Vec::new() }))
+}
+
+/// Read the body a request announces (it must come within `HEADER_DEADLINE`, as the headers
+/// must). Err: the status to answer with before closing the connection.
+fn read_body(r: &mut BufReader<TcpStream>, req: &mut Request) -> Result<(), &'static str> {
+    if req.header("transfer-encoding").is_some() {
+        return Err("411 Length Required");
+    }
+    let len: usize = match req.header("content-length") {
+        None => return Ok(()),
+        Some(v) => v.trim().parse().map_err(|_| "400 Bad Request")?,
+    };
+    if len > MAX_BODY {
+        return Err("413 Payload Too Large");
+    }
+    let mut body = vec![0u8; len];
+    let deadline = Instant::now() + HEADER_DEADLINE;
+    let mut got = 0;
+    while got < len {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || r.get_ref().set_read_timeout(Some(left)).is_err() {
+            return Err("408 Request Timeout");
+        }
+        match r.read(&mut body[got..]) {
+            Ok(0) | Err(_) => return Err("408 Request Timeout"),
+            Ok(n) => got += n,
+        }
+    }
+    req.body = body;
+    Ok(())
 }
 
 pub fn percent_decode(s: &str, plus_space: bool) -> String {
@@ -785,6 +820,10 @@ fn handle_conn(ctx: &Ctx, stream: TcpStream, peer: IpAddr, slot: ConnSlot, stop:
                     req.keep_alive = false;
                 }
                 req.peer = Some(peer);
+                if let Err(status) = read_body(&mut r, &mut req) {
+                    let _ = respond(&mut w, status, "text/plain", status.as_bytes(), false, "", false);
+                    return;
+                }
                 req
             }
             Ok(None) => return,
@@ -805,13 +844,16 @@ fn handle_conn(ctx: &Ctx, stream: TcpStream, peer: IpAddr, slot: ConnSlot, stop:
 /// Returns Ok(true) if the connection may be kept alive.
 fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
     let head = req.method == "HEAD";
-    if req.method != "GET" && !head {
-        respond(w, "405 Method Not Allowed", "text/plain", b"method not allowed", false, "Allow: GET, HEAD\r\n", false)?;
+    // MCP requests are POSTs; everything else is read with GET.
+    let mcp = req.path == "/mcp";
+    if (mcp && req.method != "POST") || (!mcp && req.method != "GET" && !head) {
+        let allow = if mcp { "Allow: POST\r\n" } else { "Allow: GET, HEAD\r\n" };
+        respond(w, "405 Method Not Allowed", "text/plain", b"method not allowed", false, allow, false)?;
         return Ok(false);
     }
-    let (user, pass, allow_dl, page_size, hosts) = {
+    let (user, pass, allow_dl, page_size, hosts, port) = {
         let c = ctx.shared.config.read();
-        (c.http_username.clone(), c.http_password.clone(), c.http_allow_download, c.http_page_size, c.http_hosts.clone())
+        (c.http_username.clone(), c.http_password.clone(), c.http_allow_download, c.http_page_size, c.http_hosts.clone(), c.http_port)
     };
     if let Some(h) = req.header("host") {
         if !host_allowed(h, &hosts) {
@@ -880,6 +922,12 @@ fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
             respond_json(w, &json_search(ctx, req, page_size), keep, head)?;
             return Ok(keep);
         }
+        "/agent" | "/agent/" | "/llms.txt" | "/agent/search" | "/agent/read" | "/agent/file" | "/mcp" => {
+            // This server as agents reach it, for the URLs in what they are told.
+            let base = format!("http://{}", req.header("host").map(str::to_string).unwrap_or_else(|| format!("{}:{port}", local_host_name())));
+            let env = agent::Env { allow_dl, auth: !user.is_empty() || !pass.is_empty(), base, hosts };
+            return agent::route(ctx, req, w, &env);
+        }
         _ => {}
     }
     let (home, pf) = {
@@ -946,25 +994,43 @@ fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
             Ok(keep)
         }
         Some(_) => {
-            if !allow_dl {
-                respond(w, "403 Forbidden", "text/plain", b"file download is disabled", keep, "", head)?;
+            if let Some(why) = file_refusal(allow_dl, reparse, &full) {
+                respond(w, "403 Forbidden", "text/plain", why.as_bytes(), keep, "", head)?;
                 return Ok(keep);
             }
-            if reparse {
-                // A symbolic link could point anywhere, including outside the index.
-                respond(w, "403 Forbidden", "text/plain", b"links are not served", keep, "", head)?;
-                return Ok(keep);
-            }
-            // A ':' after the drive would name an alternate data stream of another file (such
-            // names exist on disks written by other systems); '/' is a separator to Windows.
-            let after_root = full.strip_prefix(r"\\").unwrap_or_else(|| full.get(2..).unwrap_or(""));
-            if after_root.contains([':', '/']) {
-                respond(w, "403 Forbidden", "text/plain", b"this name can't be opened on Windows", keep, "", head)?;
-                return Ok(keep);
-            }
-            send_file(w, req, &full, head, false)
+            send_file(w, req, &full, head, false, false)
         }
     }
+}
+
+/// Why the indexed file `full` may not be sent, if it may not. `reparse`: it is a link.
+fn file_refusal(allow_dl: bool, reparse: bool, full: &str) -> Option<&'static str> {
+    if !allow_dl {
+        return Some("file download is disabled");
+    }
+    if reparse {
+        // A symbolic link could point anywhere, including outside the index.
+        return Some("links are not served");
+    }
+    // A ':' after the drive would name an alternate data stream of another file (such names
+    // exist on disks written by other systems); '/' is a separator to Windows.
+    let after_root = full.strip_prefix(r"\\").unwrap_or_else(|| full.get(2..).unwrap_or(""));
+    if after_root.contains([':', '/']) {
+        return Some("this name can't be opened on Windows");
+    }
+    None
+}
+
+/// Open an indexed file to send it. A folder on the way may have been replaced by a link since
+/// it was indexed, leading outside the indexed folders: the file actually opened must be the
+/// one asked for (`trusted`: one of the site's own files, which may be anywhere).
+fn open_served(path: &str, trusted: bool) -> Result<std::fs::File, String> {
+    let lp = crate::util::from_wide(&crate::util::long_path_w(path));
+    let f = std::fs::File::open(&lp).map_err(|e| format!("cannot open file: {e}"))?;
+    if !trusted && !opened_as_named(&f, path) {
+        return Err("the path leads elsewhere (a link was created after indexing)".into());
+    }
+    Ok(f)
 }
 
 /// Serve a file from the home folder. HTML pages there get their placeholders filled in.
@@ -979,7 +1045,7 @@ fn send_home_file(w: &mut TcpStream, req: &Request, path: &std::path::Path, home
         respond(w, "200 OK", "text/html; charset=utf-8", page.as_bytes(), req.keep_alive, PAGE_CACHE, head)?;
         return Ok(req.keep_alive);
     }
-    send_file(w, req, &path.display().to_string(), head, true)
+    send_file(w, req, &path.display().to_string(), head, true, false)
 }
 
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1042,25 +1108,17 @@ fn page_html(home: &Home, template: &str, folder: &FolderInfo, pf: PageFlags) ->
     home.render(template, &init, &host)
 }
 
-/// Send a file: shown by the browser when it can display it, otherwise downloaded.
-/// `trusted` = one of the site's own files (home folder).
-fn send_file(w: &mut TcpStream, req: &Request, path: &str, head: bool, trusted: bool) -> io::Result<bool> {
+/// Send a file: shown by the browser when it can display it, otherwise downloaded (always
+/// downloaded with `download`). `trusted` = one of the site's own files (home folder).
+fn send_file(w: &mut TcpStream, req: &Request, path: &str, head: bool, trusted: bool, download: bool) -> io::Result<bool> {
     let keep = req.keep_alive;
-    let lp = crate::util::from_wide(&crate::util::long_path_w(path));
-    let mut f = match std::fs::File::open(&lp) {
+    let mut f = match open_served(path, trusted) {
         Ok(f) => f,
-        Err(e) => {
-            let msg = format!("cannot open file: {e}");
+        Err(msg) => {
             respond(w, "403 Forbidden", "text/plain; charset=utf-8", msg.as_bytes(), keep, "", head)?;
             return Ok(keep);
         }
     };
-    // A folder on the way may have been replaced by a link since it was indexed, leading
-    // outside the indexed folders: the file actually opened must be the one asked for.
-    if !trusted && !opened_as_named(&f, path) {
-        respond(w, "403 Forbidden", "text/plain", b"the path leads elsewhere (a link was created after indexing)", keep, "", head)?;
-        return Ok(keep);
-    }
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let name = path.rsplit(['\\', '/']).next().unwrap_or("file");
     // Peek at the start of the file so unknown types that are really text get displayed.
@@ -1075,7 +1133,7 @@ fn send_file(w: &mut TcpStream, req: &Request, path: &str, head: bool, trusted: 
     }
     sample.truncate(got);
     let kind = files::classify(name, &sample, len, trusted);
-    let mut disp = format!("Content-Disposition: {}; filename*=UTF-8''{}\r\n", if kind.inline { "inline" } else { "attachment" }, percent_encode(name, false));
+    let mut disp = format!("Content-Disposition: {}; filename*=UTF-8''{}\r\n", if kind.inline && !download { "inline" } else { "attachment" }, percent_encode(name, false));
     if kind.sandbox {
         disp.push_str("Content-Security-Policy: sandbox\r\n");
     }
@@ -1238,10 +1296,49 @@ fn json_search(ctx: &Ctx, req: &Request, page_size: u32) -> Vec<String> {
         }
         tabs.insert(t.clone(), my_seq);
     }
-    let sort = SortKey::parse(req.q(&["sort"]).unwrap_or("name"));
-    let asc = !matches!(req.q(&["a", "ascending"]), Some("0") | Some("false"));
-    let folders_first = req.qb(&["folders_first", "ff"]);
+    let spec = SearchSpec {
+        q,
+        opts,
+        sort: SortKey::parse(req.q(&["sort"]).unwrap_or("name")),
+        asc: !matches!(req.q(&["a", "ascending"]), Some("0") | Some("false")),
+        folders_first: req.qb(&["folders_first", "ff"]),
+    };
     let db = ctx.shared.read_db();
+    let deadline = Instant::now() + SEARCH_LIMIT;
+    let cancel = || Instant::now() > deadline || tab.as_ref().is_some_and(|t| ctx.tabs.lock().get(t).is_some_and(|&s| s != my_seq));
+    let (ids, ms, gen, errors) = cached_search(ctx, &db, &spec, want_gen, &cancel, deadline);
+    let page = ids.get(offset..).unwrap_or(&[]);
+    let page = &page[..count.min(page.len())];
+    let errs: Vec<String> = errors.iter().map(|e| json_str(e)).collect();
+    let head = format!("{{\n\"totalResults\":{},\n\"searchMs\":{:.2},\n\"generation\":{gen},\n\"errors\":[{}],\n\"results\":[\n", ids.len(), ms, errs.join(","));
+    const TAIL: &str = "\n]\n}\n";
+    if page.len() >= PARALLEL_ROWS {
+        return write_rows_parallel(&db, page, head, TAIL);
+    }
+    // A row is some 400-500 bytes (two paths and the fixed parts).
+    let mut out = String::with_capacity(head.len() + page.len() * 480 + TAIL.len());
+    out.push_str(&head);
+    write_rows(&db, page, &mut out);
+    out.push_str(TAIL);
+    vec![out]
+}
+
+/// What to search for, and the result's order.
+struct SearchSpec {
+    q: String,
+    opts: Options,
+    sort: SortKey,
+    asc: bool,
+    folders_first: bool,
+}
+
+/// Run a search, or take its result from the cache (scrolling through a result asks for it
+/// page by page). `want_gen` = the result generation of the first page: later pages come from
+/// that same result (if still cached), so they don't skip or repeat rows when the index
+/// changes meanwhile. Returns (ids, search ms, generation, errors).
+fn cached_search(ctx: &Ctx, db: &Db, spec: &SearchSpec, want_gen: Option<u64>, cancel: &(dyn Fn() -> bool + Sync), deadline: Instant) -> (Arc<Vec<u32>>, f64, u64, Vec<String>) {
+    let SearchSpec { q, opts, sort, asc, folders_first } = spec;
+    let (sort, asc, folders_first) = (*sort, *asc, *folders_first);
     let key = format!(
         "{q}\u{1}{}{}{}{}{}\u{1}{}\u{1}{}\u{1}{}",
         opts.case as u8,
@@ -1272,14 +1369,12 @@ fn json_search(ctx: &Ctx, req: &Request, page_size: u32) -> Vec<String> {
         }
     };
     let mut errors: Vec<String> = Vec::new();
-    let deadline = Instant::now() + SEARCH_LIMIT;
-    let cancel = || Instant::now() > deadline || tab.as_ref().is_some_and(|t| ctx.tabs.lock().get(t).is_some_and(|&s| s != my_seq));
     let (ids, ms, gen) = match cached {
         Some((ids, ms, gen, errs)) => {
             errors = errs;
             (ids, ms, gen)
         }
-        None => match search(&db, &q, &opts, sort, asc, &cancel) {
+        None => match search(db, q, opts, sort, asc, cancel) {
             Some(r) => {
                 errors = r.errors.clone();
                 let mut ids = r.ids;
@@ -1317,20 +1412,7 @@ fn json_search(ctx: &Ctx, req: &Request, page_size: u32) -> Vec<String> {
             }
         },
     };
-    let page = ids.get(offset..).unwrap_or(&[]);
-    let page = &page[..count.min(page.len())];
-    let errs: Vec<String> = errors.iter().map(|e| json_str(e)).collect();
-    let head = format!("{{\n\"totalResults\":{},\n\"searchMs\":{:.2},\n\"generation\":{gen},\n\"errors\":[{}],\n\"results\":[\n", ids.len(), ms, errs.join(","));
-    const TAIL: &str = "\n]\n}\n";
-    if page.len() >= PARALLEL_ROWS {
-        return write_rows_parallel(&db, page, head, TAIL);
-    }
-    // A row is some 400-500 bytes (two paths and the fixed parts).
-    let mut out = String::with_capacity(head.len() + page.len() * 480 + TAIL.len());
-    out.push_str(&head);
-    write_rows(&db, page, &mut out);
-    out.push_str(TAIL);
-    vec![out]
+    (ids, ms, gen, errors)
 }
 
 /// Appends the result objects of the live entries among `ids`, separated by ",\n".
@@ -1591,7 +1673,15 @@ mod tests {
 
     /// A request for /api/search with these parameters.
     fn search_request(query: &[(&str, &str)]) -> Request {
-        Request { method: "GET".into(), path: "/api/search".into(), query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), headers: Vec::new(), keep_alive: true, peer: None }
+        Request {
+            method: "GET".into(),
+            path: "/api/search".into(),
+            query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            headers: Vec::new(),
+            keep_alive: true,
+            peer: None,
+            body: Vec::new(),
+        }
     }
 
     fn until(what: &str, mut f: impl FnMut() -> bool) {
@@ -1863,5 +1953,152 @@ mod tests {
         write_pieces(&mut s, &[b"one,", b"two,", b"three"], Duration::from_secs(20)).unwrap();
         drop(s);
         assert_eq!(reader.join().unwrap(), b"one,two,three");
+    }
+
+    /// Send one raw request; returns (status line, headers in lower case, body).
+    fn raw_request(addr: &str, req: &str) -> (String, String, String) {
+        let mut r = BufReader::new(TcpStream::connect(addr).unwrap());
+        r.get_ref().set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        r.get_mut().write_all(req.as_bytes()).unwrap();
+        let mut status = String::new();
+        r.read_line(&mut status).unwrap();
+        let (mut headers, mut len) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            let l = line.to_ascii_lowercase();
+            if let Some(v) = l.strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+            headers.push_str(&l);
+        }
+        let mut body = vec![0u8; len];
+        r.read_exact(&mut body).unwrap();
+        (status.trim().to_string(), headers, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[test]
+    fn agents_search_read_download_and_use_mcp() {
+        use crate::db::{f, VolKind};
+        // Real files, so they can be read: three notes, a long log and a binary file.
+        let base = std::env::temp_dir().join(format!("any_agent_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        let log: String = (1..=300).map(|i| if i % 100 == 0 { format!("line {i} ERROR disk full\r\n") } else { format!("line {i} ok\r\n") }).collect();
+        let files: Vec<(&str, Vec<u8>)> = vec![
+            ("notes1.txt", b"alpha\nbeta\ngamma\ndelta\n".to_vec()),
+            ("notes2.txt", "caf\u{e9}\n".as_bytes().to_vec()),
+            ("notes3.txt", b"x".to_vec()),
+            ("big.log", log.into_bytes()),
+            ("tool.exe", b"MZ\x90\0\x03\0\0\0".to_vec()),
+        ];
+        let path = crate::util::normalize_folder_path(&base.display().to_string());
+        let mut db = Db::new();
+        let v = db.add_volume(VolKind::Folder, &path);
+        let root = db.volume(v).unwrap().root;
+        for (name, data) in &files {
+            std::fs::write(base.join(name), data).unwrap();
+            db.add_child(root, name, data.len() as u64, 0, 1_700_000_000);
+        }
+        db.add_child(root, "sub", 0, f::DIR, 0);
+        db.commit();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let cfg = crate::config::Config { http_bind: "127.0.0.1".into(), http_port: port, ..Default::default() };
+        let server = Server::start(Shared::new(base.clone(), cfg, db)).unwrap();
+        let addr = format!("127.0.0.1:{port}");
+        let get = |target: &str| raw_request(&addr, &format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\n\r\n"));
+        let enc = |s: &str| percent_encode(s, false);
+        let notes1 = format!(r"{path}\notes1.txt");
+
+        // The guide, with this server's address in it.
+        let (st, _, body) = get("/agent");
+        assert!(st.contains("200") && body.contains(&format!("http://{addr}/agent/search?q=")) && body.contains("QUERY SYNTAX"), "{body}");
+
+        // Search: a header line, then full paths; folders end with \.
+        let (st, _, body) = get("/agent/search?q=notes&n=2&columns=size");
+        assert!(st.contains("200"), "{st}");
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines[0], "3 results; 1-2 shown; more with offset=2; columns: path, size (local time)");
+        assert_eq!(lines[1], format!("{notes1}\t23B"));
+        assert_eq!(lines.len(), 3);
+        // The query syntax and regex work as in the window.
+        let (_, _, body) = get(&format!("/agent/search?q={}&regex=1", enc(r"^notes[13]\.txt$")));
+        assert!(body.starts_with("2 results;"), "{body}");
+        // Grouped: each folder once, its entries indented under it.
+        let (_, _, body) = get("/agent/search?q=notes&group=1");
+        assert_eq!(body, format!("3 results; 1-3 shown; grouped: a folder, then its entries indented\n{path}\\\n  notes1.txt\n  notes2.txt\n  notes3.txt\n"));
+
+        // Read: numbered lines, and where to go on.
+        let (st, _, body) = get(&format!("/agent/read?path={}&from=2&lines=2", enc(&notes1)));
+        assert!(st.contains("200"), "{st} {body}");
+        assert_eq!(body, format!("{notes1}: 23B, 4 lines; lines 2-3 shown\n2:beta\n3:gamma\nmore with from=4\n"));
+        // grep: only the matching lines, with context, in grep's notation.
+        let log_path = format!(r"{path}\big.log");
+        let (_, _, body) = get(&format!("/agent/read?path={}&grep=ERROR&context=1&lines=2", enc(&log_path)));
+        assert_eq!(body, format!("{log_path}: 3.7K, 300 lines; 3 matching lines; the first 2 shown\n99-line 99 ok\n100:line 100 ERROR disk full\n101-line 101 ok\n--\n199-line 199 ok\n200:line 200 ERROR disk full\n201-line 201 ok\nmore with from=300\n"));
+        // A binary file: refused, with a way to download it instead.
+        let (st, _, body) = get(&format!("/agent/read?path={}", enc(&format!(r"{path}\tool.exe"))));
+        assert!(st.contains("415") && body.contains(&format!("curl -o 'tool.exe' 'http://{addr}/")), "{st} {body}");
+
+        // Download: the file itself, as an attachment.
+        let (st, headers, body) = get(&format!("/agent/file?path={}", enc(&notes1)));
+        assert!(st.contains("200") && headers.contains("content-disposition: attachment") && body == "alpha\nbeta\ngamma\ndelta\n", "{st} {headers}");
+
+        // MCP over HTTP.
+        let post =
+            |body: &str, extra: &str| raw_request(&addr, &format!("POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\n\r\n{body}", body.len()));
+        let (st, _, body) = post(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#, "");
+        assert!(st.contains("200") && body.contains(r#""id":1,"result":{"protocolVersion":"2025-06-18""#) && body.contains(r#""tools":{}"#), "{body}");
+        assert!(post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "").0.contains("202"));
+        let (_, _, body) = post(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#, "");
+        let list = json::parse(&body).unwrap();
+        let Some(json::Json::Arr(tools)) = list.get("result").and_then(|r| r.get("tools")) else { panic!("{body}") };
+        assert_eq!(tools.len(), 3);
+        let call = |id: u32, tool: &str, args: &str| {
+            let (_, _, body) = post(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{args}}}}}"#), "");
+            let v = json::parse(&body).unwrap_or_else(|e| panic!("{e}: {body}"));
+            let r = v.get("result").unwrap_or_else(|| panic!("{body}"));
+            let text = r.get("content").and_then(|c| if let json::Json::Arr(a) = c { a.first() } else { None }).and_then(|c| c.get("text")).and_then(json::Json::str).unwrap().to_string();
+            (text, r.get("isError") == Some(&json::Json::Bool(true)))
+        };
+        let (text, err) = call(3, "search", r#"{"query":"ext:txt","count":1,"sort":"name","descending":true,"columns":["size"]}"#);
+        assert!(!err && text.starts_with("3 results; 1-1 shown; more with offset=1") && text.contains("notes3.txt\t1B"), "{text}");
+        let (text, err) = call(4, "read_file", &format!(r#"{{"path":{},"grep":"(?i)ALPHA|delta"}}"#, json_str(&notes1)));
+        assert!(!err && text.ends_with("2 matching lines\n1:alpha\n4:delta\n"), "{text}");
+        let (text, err) = call(5, "download", &format!(r#"{{"path":{}}}"#, json_str(&notes1)));
+        assert!(!err && text.contains(&format!("curl -o 'notes1.txt' 'http://{addr}/")), "{text}");
+        // A page of another site is turned away.
+        assert!(post(
+            r#"{"jsonrpc":"2.0","id":6,"method":"ping"}"#,
+            "Origin: http://evil.example
+"
+        )
+        .0
+        .contains("403"));
+        server.stop();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn agents_get_nothing_to_read_when_downloads_are_off_and_must_sign_in() {
+        let (shared, addr) = test_shared("agent_off");
+        {
+            let mut c = shared.config.write();
+            c.http_allow_download = false;
+            c.http_username = "u".into();
+            c.http_password = "p".into();
+        }
+        let server = Server::start(shared).unwrap();
+        let get = |target: &str, auth: bool| raw_request(&addr, &format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\n{}\r\n", if auth { "Authorization: Basic dTpw\r\n" } else { "" }));
+        assert!(get("/agent/search?q=report", false).0.contains("401"));
+        assert!(get("/agent/search?q=report", true).2.starts_with("50 results;"));
+        let (st, _, body) = get(&format!("/agent/read?path={}", percent_encode(r"D:\data\docs\report01.txt", false)), true);
+        assert!(st.contains("403") && body.contains("file download is disabled"), "{st} {body}");
+        let guide = get("/agent", true).2;
+        assert!(guide.contains("turned off on this server") && guide.contains("curl -u USER:PASSWORD"), "{guide}");
+        server.stop();
     }
 }

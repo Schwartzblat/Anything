@@ -77,7 +77,9 @@ saver thread, and applies settings changes (the ini file is re-read when edited)
   builds: raise `PROTO` when the wire format changes. The pipe's access rules, client checks
   and limits are security boundaries.
 - **HTTP (`src/http`)**: a hand-written server with a JSON API compatible with Everything's.
-  The built-in page `index.html` is compiled in with `include_str!`.
+  The built-in page `index.html` is compiled in with `include_str!`. `agent.rs` is the
+  plain-text API for AI agents (`/agent/*`) and the MCP endpoint (`POST /mcp`, the server's
+  only POST); `json.rs` reads MCP requests. Keep agent answers short: they cost context.
 - **GUI (`src/gui`)**: raw Win32 through `windows-sys`, no framework. The result list is a
   virtual list view; dialogs are built from in-memory templates. `build.rs` writes the icon
   and manifest resource by hand (no `rc.exe`).

@@ -188,42 +188,6 @@ fn unesc(s: &str) -> String {
     s.to_string()
 }
 
-/// The settings file as text. Usually UTF-8 (with or without a byte order mark), but it is
-/// edited by hand too: Notepad's "Unicode" is UTF-16, and older editors save in the ANSI code
-/// page. Reading those as UTF-8 failed and silently replaced every setting with the defaults.
-fn decode_text(b: &[u8]) -> String {
-    let utf16 = |r: &[u8], be: bool| {
-        let u: Vec<u16> = r.as_chunks::<2>().0.iter().map(|&c| if be { u16::from_be_bytes(c) } else { u16::from_le_bytes(c) }).collect();
-        String::from_utf16_lossy(&u)
-    };
-    if let Some(r) = b.strip_prefix(b"\xEF\xBB\xBF") {
-        String::from_utf8_lossy(r).into_owned()
-    } else if let Some(r) = b.strip_prefix(b"\xFF\xFE") {
-        utf16(r, false)
-    } else if let Some(r) = b.strip_prefix(b"\xFE\xFF") {
-        utf16(r, true)
-    } else {
-        match std::str::from_utf8(b) {
-            Ok(s) => s.to_string(),
-            Err(_) => ansi_to_string(b),
-        }
-    }
-}
-
-fn ansi_to_string(b: &[u8]) -> String {
-    use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP};
-    let Ok(len) = i32::try_from(b.len()) else { return String::from_utf8_lossy(b).into_owned() };
-    unsafe {
-        let n = MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), len, std::ptr::null_mut(), 0);
-        if n <= 0 {
-            return String::from_utf8_lossy(b).into_owned();
-        }
-        let mut w = vec![0u16; n as usize];
-        let n = MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), len, w.as_mut_ptr(), n);
-        String::from_utf16_lossy(&w[..n.max(0) as usize])
-    }
-}
-
 impl Config {
     pub fn path(data_dir: &Path) -> PathBuf {
         data_dir.join("Anything.ini")
@@ -233,7 +197,7 @@ impl Config {
     /// can't be read.
     pub fn try_load(data_dir: &Path) -> std::io::Result<Config> {
         match std::fs::read(Self::path(data_dir)) {
-            Ok(bytes) => Ok(Config::parse(&decode_text(&bytes))),
+            Ok(bytes) => Ok(Config::parse(&crate::util::decode_text(&bytes))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e),
         }

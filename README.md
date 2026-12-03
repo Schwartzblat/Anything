@@ -98,6 +98,11 @@ GET /api/search?...     the same, always JSON (folders_first=1 lists folders fir
 GET /api/status         entry count, index generation, status text
 ```
 
+AI agents (Claude and others) get the same in plain text that costs them little context:
+`http://<host>:8080/agent` explains it all (searches with the full syntax and regex, numbered
+lines or `grep` of a text file, downloads). It is also an MCP server:
+`claude mcp add --transport http anything http://<host>:8080/mcp`.
+
 ## The service
 
 `Anything.exe --service` runs as LocalSystem and does only what needs administrator rights: it
