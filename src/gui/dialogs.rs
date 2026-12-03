@@ -21,6 +21,7 @@ const ES_AUTOH: u32 = 0x80;
 const ES_PASS: u32 = 0x20;
 const ES_MULTI: u32 = 0x4 | 0x1000 | 0x40; // MULTILINE | WANTRETURN | AUTOVSCROLL
 const ES_NUM: u32 = 0x2000;
+const ES_READONLY: u32 = 0x800;
 const LB_STYLE: u32 = 0x1 | 0x100; // NOTIFY | NOINTEGRALHEIGHT
 const TAB: u32 = 0x0001_0000; // WS_TABSTOP
 const BORDER: u32 = 0x0080_0000;
@@ -106,6 +107,10 @@ impl Tpl {
     }
     pub fn multiline(&mut self, id: u16, r: (i16, i16, i16, i16)) {
         self.item(C_EDIT, "", id, r, ES_MULTI | TAB | BORDER | VSCROLL, EX_CLIENTEDGE);
+    }
+    /// Read-only text with line wrapping and a scroll bar (the text can be selected and copied).
+    pub fn readonly_text(&mut self, id: u16, r: (i16, i16, i16, i16)) {
+        self.item(C_EDIT, "", id, r, ES_MULTI | ES_READONLY | TAB | BORDER | VSCROLL, EX_CLIENTEDGE);
     }
     pub fn listbox(&mut self, id: u16, r: (i16, i16, i16, i16)) {
         self.item(C_LISTBOX, "", id, r, LB_STYLE | TAB | BORDER | VSCROLL, EX_CLIENTEDGE);
@@ -241,6 +246,53 @@ pub fn browse_folder(owner: HWND, title: &str) -> Option<String> {
         } else {
             Some(p)
         }
+    }
+}
+
+// ------------------------------------------------------------------ Index health
+
+/// What each indexed drive and folder is doing, and what went wrong lately.
+pub struct HealthDlg {
+    report: Box<dyn Fn() -> String>,
+    shown: String,
+}
+
+const H_TEXT: u16 = 100;
+const H_REFRESH: u16 = 101;
+const H_COPY: u16 = 102;
+
+impl HealthDlg {
+    pub fn new(report: impl Fn() -> String + 'static) -> Self {
+        HealthDlg { report: Box::new(report), shown: String::new() }
+    }
+    pub fn template() -> Tpl {
+        let mut t = Tpl::new("Index Health", 440, 290);
+        t.readonly_text(H_TEXT, (8, 8, 424, 254));
+        t.button("&Refresh", H_REFRESH, (8, 268, 60, 15), false);
+        t.button("&Copy", H_COPY, (72, 268, 60, 15), false);
+        t.button("Close", IDCANCEL_, (372, 268, 60, 15), true);
+        t
+    }
+    fn show(&mut self, h: HWND) {
+        self.shown = (self.report)();
+        set_text(h, H_TEXT, &self.shown.replace('\n', "\r\n"));
+    }
+}
+
+impl Dlg for HealthDlg {
+    fn init(&mut self, h: HWND) {
+        self.show(h);
+    }
+    fn command(&mut self, h: HWND, id: u16, _code: u16) -> Option<isize> {
+        match id {
+            H_REFRESH => self.show(h),
+            H_COPY => {
+                super::shell::set_clipboard(h, &self.shown);
+            }
+            IDOK_ | IDCANCEL_ => return Some(0),
+            _ => {}
+        }
+        None
     }
 }
 

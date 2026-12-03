@@ -311,6 +311,23 @@ impl ListCompat {
         c
     }
 
+    /// The ways listings of this volume work around what the server refused (None: none).
+    pub fn describe(&self) -> Option<String> {
+        let mut ways = Vec::new();
+        if self.use_find.load(Ordering::Relaxed) {
+            ways.push("folders are listed with FindFirstFile".to_string());
+        } else {
+            let max = self.max_bytes.load(Ordering::Relaxed);
+            if max != usize::MAX {
+                ways.push(format!("listing requests of at most {} KB", max >> 10));
+            }
+            if self.no_restart.load(Ordering::Relaxed) {
+                ways.push("listings without the restart request".to_string());
+            }
+        }
+        (!ways.is_empty()).then(|| format!("refused some listing requests (error 87); now {}", ways.join(", ")))
+    }
+
     /// A listing that the server refused in some form succeeded in this one: list that way from
     /// now on.
     fn learn(&self, cap: Option<usize>, no_restart: bool, find: bool, e: u32) {
@@ -1375,9 +1392,14 @@ fn scan_roots(shared: &Shared, roots: &[(u32, &str)], hint_epoch: u64, p: &ScanP
             Err(1223) => (subdirs.under(job.path), None),
             Err(e) => {
                 errors.fetch_add(1, Ordering::Relaxed);
-                // (Not folders that are gone or that the user may not open: those are common.)
+                // Shown under Index → Health, unless the folder is gone (deleted meanwhile).
+                // Logged too, unless the user may not open it: that is common.
                 let gave_up = || {
-                    if !matches!(e, 2 | 3 | 5) && logged.fetch_add(1, Ordering::Relaxed) < 10 {
+                    if matches!(e, 2 | 3) {
+                        return;
+                    }
+                    shared.health.folder_error(&volume_path, &display_path(&job.path), e);
+                    if e != 5 && logged.fetch_add(1, Ordering::Relaxed) < 10 {
                         crate::log_warn!("{}: can't be read (error {e})", display_path(&job.path));
                     }
                 };

@@ -91,6 +91,7 @@ const M_BM_ADD: u16 = 2040;
 const M_BM_ORGANIZE: u16 = 2041;
 const M_HIST_CLEAR: u16 = 2042;
 const M_SERVICE: u16 = 2064;
+const M_HEALTH: u16 = 2065;
 /// Bookmarks are M_BM_BASE + index, recent searches M_HIST_BASE + index.
 const M_BM_BASE: u16 = 2300;
 const M_HIST_BASE: u16 = 2500;
@@ -691,6 +692,7 @@ unsafe fn build_menu(g: &Gui) {
     add(view, M_REFRESH, "&Refresh\tF5");
     let index = CreatePopupMenu();
     add(index, M_FOLDERS, "&Folders and network shares...");
+    add(index, M_HEALTH, "&Health...");
     add(index, M_RESCAN, "&Rescan everything");
     add(index, M_SAVE, "&Save index now");
     if !is_elevated() {
@@ -1812,6 +1814,11 @@ unsafe fn on_command(g: &Gui, id: u16) {
                 g.app.apply_config_and_rescan(new, d.rescan_now.clone());
                 update_status(g);
             }
+        }
+        M_HEALTH => {
+            let shared = g.app.shared.clone();
+            let mut d = dialogs::HealthDlg::new(move || crate::index::health::report(&shared));
+            dialogs::run(hwnd, &dialogs::HealthDlg::template(), &mut d);
         }
         M_RESCAN => {
             if dialogs::message(hwnd, "Rebuild the whole index now? Searching keeps working on the current index meanwhile.", "Anything", MB_YESNO | MB_ICONQUESTION) == IDYES {

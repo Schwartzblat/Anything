@@ -61,6 +61,7 @@ pub(super) fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream, env: &Env) -> i
         "/mcp" => return mcp_http(ctx, req, w, env),
         "/agent/search" => Find::parse(&args).map(|f| search_text(ctx, &f)),
         "/agent/read" => ReadFile::parse(&args).and_then(|r| read_text(ctx, &r, env)),
+        "/agent/health" => Ok(crate::index::health::report(&ctx.shared)),
         "/agent/file" => match resolve_file(ctx, &args.str(&["path"]).unwrap_or_default(), env) {
             Ok((full, _)) => return send_file(w, req, &full, head, false, true),
             Err(f) => Err(f),
@@ -471,6 +472,7 @@ READ      {base}/agent/read?path=<full path>{read}
   grep=<regex>  only the matching lines (add (?i) to ignore case), context=0..20 lines around them
 DOWNLOAD  {base}/agent/file?path=<full path>{read}
   curl -G --data-urlencode "path=C:\dir\a b.pdf" -o "a b.pdf" {base}/agent/file
+HEALTH    {base}/agent/health  what each indexed drive and folder is doing, and recent problems
 MCP       {base}/mcp  (Streamable HTTP; tools: search, read_file, download)
   Claude Code: claude mcp add --transport http anything {base}/mcp
 

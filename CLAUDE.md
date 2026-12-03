@@ -72,6 +72,9 @@ saver thread, and applies settings changes (the ini file is re-read when edited)
     interpreted from the journal entry. `access.rs` picks direct access (elevated) or the service.
   - Folders and SMB shares: `walk.rs` (parallel scanner; full, quick and resume modes),
     `watch.rs` (`ReadDirectoryChangesW`), `exclude.rs`.
+  - `health.rs` collects what each volume's task reports (scans, offline errors, how changes
+    are followed, unreadable folders) for *Index → Health* and `/agent/health`. A new kind of
+    problem should be reported there, not only logged.
 - **Service (`src/service.rs`)**: runs as LocalSystem and streams parsed NTFS metadata over the
   pipe `\\.\pipe\Anything.Service`. The app and the installed service can be different
   builds: raise `PROTO` when the wire format changes. The pipe's access rules, client checks

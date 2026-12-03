@@ -922,7 +922,7 @@ fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
             respond_json(w, &json_search(ctx, req, page_size), keep, head)?;
             return Ok(keep);
         }
-        "/agent" | "/agent/" | "/llms.txt" | "/agent/search" | "/agent/read" | "/agent/file" | "/mcp" => {
+        "/agent" | "/agent/" | "/llms.txt" | "/agent/search" | "/agent/read" | "/agent/file" | "/agent/health" | "/mcp" => {
             // This server as agents reach it, for the URLs in what they are told.
             let base = format!("http://{}", req.header("host").map(str::to_string).unwrap_or_else(|| format!("{}:{port}", local_host_name())));
             let env = agent::Env { allow_dl, auth: !user.is_empty() || !pass.is_empty(), base, hosts };

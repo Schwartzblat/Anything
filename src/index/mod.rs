@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod exclude;
+pub mod health;
 pub mod ntfs;
 pub mod usn;
 pub mod walk;
@@ -39,6 +40,8 @@ pub struct Shared {
     waiting: AtomicUsize,
     /// What the server of each folder volume accepts for listings (lower-case path).
     list_compat: Mutex<HashMap<String, Arc<walk::ListCompat>>>,
+    /// What each volume is doing and what went wrong lately (Index → Health).
+    pub health: health::Health,
 }
 
 /// Marks a long read for as long as it lives (see [`Shared::long_read`]).
@@ -81,12 +84,18 @@ impl Shared {
             long_reads: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
             list_compat: Mutex::new(HashMap::new()),
+            health: health::Health::default(),
         })
     }
 
     /// What the server of the folder volume `path` accepts for listings, as learned so far.
     pub fn list_compat(&self, path: &str) -> Arc<walk::ListCompat> {
         self.list_compat.lock().entry(path.to_lowercase()).or_insert_with(|| Arc::new(walk::ListCompat::new(path))).clone()
+    }
+
+    /// [`Shared::list_compat`] if the volume was listed at all.
+    pub fn list_compat_if_known(&self, path: &str) -> Option<Arc<walk::ListCompat>> {
+        self.list_compat.lock().get(&path.to_lowercase()).cloned()
     }
 
     /// Read access for searches and pages. Normally a reader waits behind an indexer waiting to
@@ -438,6 +447,7 @@ fn ntfs_task(shared: &Shared, letter: char, stop: &(dyn Fn() -> bool + Sync), re
                 }
                 log_warn!("{key}: {e}");
                 shared.set_status(&key, format!("{key}: {e} (retrying)"));
+                shared.health.problem(&key, Some(format!("{e}; trying again in {} s", delay.as_secs())));
                 sleep_until(stop, delay);
                 delay = (delay * 2).min(Duration::from_secs(600));
             }
@@ -532,6 +542,10 @@ fn ntfs_session(shared: &Shared, letter: char, stop: &(dyn Fn() -> bool + Sync),
             None
         }
     };
+    shared.health.watching(
+        &key,
+        if journal.is_some() { format!("followed through the USN journal{how}") } else { "not followed: the USN journal is unavailable (Index → Rescan everything picks them up)".to_string() },
+    );
     let excl = exclude::Excluder::from_config(&shared.config.read());
     let (resume, existing) = {
         let db = shared.db.read();
@@ -597,8 +611,10 @@ fn ntfs_session(shared: &Shared, letter: char, stop: &(dyn Fn() -> bool + Sync),
         }
         shared.notify();
         log_info!("{key}: indexed {} entries in {:.2}s (MFT read+parse {:.2}s){how}", thousands(n as u64), t0.elapsed().as_secs_f64(), t_read.as_secs_f64());
+        shared.health.scanned(&key, format!("master file table read in {}: {} entries", health::duration_text(t0.elapsed().as_secs_f64()), thousands(n as u64)));
     } else {
         log_info!("{key}: resuming from the saved USN journal position{how}");
+        shared.health.scanned(&key, "resumed from the saved USN journal position".to_string());
     }
     shared.clear_status(&key);
     let Some(j) = journal else {
@@ -1598,6 +1614,9 @@ fn folder_task(shared: &Shared, path: &str, monitor: bool, rescan_minutes: u32, 
     let mut folder_checked: HashMap<String, Instant> = HashMap::new();
     let mut folder_delayed: Vec<(String, Instant)> = Vec::new();
     let mut misses = Misses::default();
+    if !monitor {
+        shared.health.watching(&key, "not followed: live monitoring is off for this folder");
+    }
     loop {
         if stop() {
             return;
@@ -1609,14 +1628,24 @@ fn folder_task(shared: &Shared, path: &str, monitor: bool, rescan_minutes: u32, 
                     if w.split_count() > 0 {
                         log_info!("{key}: watching {} top-level folders separately", w.split_count());
                     }
+                    shared.health.watching(
+                        &key,
+                        match w.split_count() {
+                            0 => "live".to_string(),
+                            n => format!("live, {n} top-level folders watched separately"),
+                        },
+                    );
                     watcher = Some(w);
                     watch_delay = Duration::from_secs(10);
                 }
                 Err(e) if unsupported(e) => {
                     monitor_ok = false;
-                    log_warn!("{key}: change notifications are not supported (error {e}); rescanning every {} min instead", interval(false).map(|d| d.as_secs() / 60).unwrap_or(60));
+                    let mins = interval(false).map(|d| d.as_secs() / 60).unwrap_or(60);
+                    log_warn!("{key}: change notifications are not supported (error {e}); rescanning every {mins} min instead");
+                    shared.health.watching(&key, format!("the server doesn't report changes (error {e}); a full rescan every {mins} min instead"));
                 }
                 Err(e) => {
+                    shared.health.watching(&key, format!("can't be watched yet (error {e}); trying again in {} s", watch_delay.as_secs()));
                     watch_retry_at = Instant::now() + watch_delay;
                     watch_delay = (watch_delay * 2).min(Duration::from_secs(600));
                     log_warn!("{key}: cannot watch for changes yet (error {e})");
@@ -1651,6 +1680,7 @@ fn folder_task(shared: &Shared, path: &str, monitor: bool, rescan_minutes: u32, 
                 watcher = None; // the root is gone; re-create the watch once it's back
                 log_warn!("{key}: unreachable (error {e}); keeping previous index, retry in {}s", retry.as_secs());
                 shared.set_status(&key, format!("{key}: offline (error {e})"));
+                shared.health.problem(&key, Some(format!("can't be read: {} Trying again in {} s.", std::io::Error::from_raw_os_error(e as i32), retry.as_secs())));
                 sleep_until(stop, retry);
                 retry = (retry * 2).min(Duration::from_secs(600));
                 need = want(need, w);
@@ -1697,6 +1727,17 @@ fn folder_task(shared: &Shared, path: &str, monitor: bool, rescan_minutes: u32, 
                     t0.elapsed().as_secs_f64(),
                     r.errors,
                     r.removed
+                );
+                shared.health.scanned(
+                    &key,
+                    format!(
+                        "{kind} in {}: {} entries, {} folders read ({} errors, {} removed{extra})",
+                        health::duration_text(t0.elapsed().as_secs_f64()),
+                        thousands(r.entries),
+                        thousands(r.dirs),
+                        r.errors,
+                        r.removed
+                    ),
                 );
                 if mode == walk::ScanMode::Resume && !finished {
                     log_warn!("{key}: {} folders couldn't be read; the first scan continues with them in 10 minutes", r.failed);
@@ -1820,7 +1861,10 @@ fn folder_task(shared: &Shared, path: &str, monitor: bool, rescan_minutes: u32, 
                     need = want(need, Want::CatchUp); // changes may have been missed
                     monitor_ok = false;
                     log_warn!("{key}: change notifications are not supported (error {e}); falling back to periodic rescans");
+                    let mins = interval(false).map(|d| d.as_secs() / 60).unwrap_or(60);
+                    shared.health.watching(&key, format!("the server doesn't report changes (error {e}); a full rescan every {mins} min instead"));
                 } else {
+                    shared.health.watching(&key, format!("stopped (error {e}); watching again in {} s, then catching up", watch_delay.as_secs()));
                     // The catch-up runs once the watch is back (see the wait without a watcher
                     // above): one check covers the changes until then. Checking right away too
                     // would mean two passes over every folder of the share.

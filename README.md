@@ -54,7 +54,8 @@ normal user without a prompt. Without it, the app asks for elevation at start; i
 it indexes local drives by walking folders (slower). Add network shares and other folders in
 *Index → Folders and network shares…*; a bare server name (`\\nas`) adds all of its disk
 shares. An elevated app can't see drive letters mapped in your normal session, so add shares
-by UNC path.
+by UNC path. *Index → Health…* shows what each drive and share is doing: its last scan,
+whether changes are followed live, and the folders that couldn't be read.
 
 Settings and the index live in `%LOCALAPPDATA%\Anything` (or the `--data-dir` folder), with one
 running instance per data folder. Builds before 0.1 were called Better Everything; the first
