@@ -536,18 +536,34 @@ pub struct WatchSet {
     root_buf: usize,
     /// Set when switching to a single watch failed while handling a message.
     broken: Option<u32>,
+    /// What the server accepts for listings (the root is listed to find its folders).
+    compat: Arc<super::walk::ListCompat>,
+    /// Top-level folders (lower case) whose watch failed: when the first of the failures that
+    /// followed each other closely was, and how many there were.
+    failures: HashMap<String, (Instant, u32)>,
+}
+
+/// A top-level folder whose watch fails this often in a row, each time within
+/// `FAILURES_WITHIN` of the first, is not watched on its own any more.
+const MAX_FAILURES: u32 = 3;
+const FAILURES_WITHIN: Duration = Duration::from_secs(600);
+
+/// Errors with which a server refuses a kind of watch (one with everything below a folder, or
+/// this buffer size): it will refuse it again.
+fn refused(e: u32) -> bool {
+    matches!(e, 1 | 50 | 87 | 120 | 124)
 }
 
 impl WatchSet {
     /// Start watching `root`; returns once the watches are armed.
-    pub fn open(root: &str, network: bool, name: &str) -> Result<WatchSet, u32> {
+    pub fn open(root: &str, network: bool, name: &str, compat: Arc<super::walk::ListCompat>) -> Result<WatchSet, u32> {
         let root_buf = sim_buf().unwrap_or(if network { NET_BUF } else { LOCAL_BUF });
-        Self::open_with(root, network, root_buf, sim_buf(), MAX_QUEUED, name)
+        Self::open_with(root, network, root_buf, sim_buf(), MAX_QUEUED, name, compat)
     }
 
     /// `sub_buf`: buffer per top-level folder (default: a share of `SPLIT_BUDGET`); `queue`:
     /// most changes waiting for the consumer.
-    fn open_with(root: &str, split: bool, root_buf: usize, sub_buf: Option<usize>, queue: usize, name: &str) -> Result<WatchSet, u32> {
+    fn open_with(root: &str, split: bool, root_buf: usize, sub_buf: Option<usize>, queue: usize, name: &str, compat: Arc<super::walk::ListCompat>) -> Result<WatchSet, u32> {
         let mut s = WatchSet {
             thread: WatchThread::start(name, queue)?,
             root: root.trim_end_matches('\\').to_string(),
@@ -560,6 +576,8 @@ impl WatchSet {
             sub_buf: root_buf,
             root_buf,
             broken: None,
+            compat,
+            failures: HashMap::new(),
         };
         if split && s.try_split(sub_buf)? {
             return Ok(s);
@@ -589,7 +607,7 @@ impl WatchSet {
         let w = Watcher::open(&self.root, false, self.root_buf)?;
         let root_id = self.new_id("");
         self.thread.add(root_id, w)?;
-        let dirs: Vec<String> = match top_level(&self.root) {
+        let dirs: Vec<String> = match top_level(&self.root, &self.compat) {
             Ok(all) => all.into_iter().filter(|e| super::walk::descend_into(e.attrs, e.tag)).map(|e| e.name).collect(),
             Err(_) => Vec::new(),
         };
@@ -677,7 +695,7 @@ impl WatchSet {
     /// After the root's watch lost changes (split mode): list the root, watch folders that
     /// appeared, drop watches of folders that went. Returns the listed names.
     fn resync_top_level(&mut self) -> Result<Vec<String>, u32> {
-        let all = top_level(&self.root)?;
+        let all = top_level(&self.root, &self.compat)?;
         let lower: std::collections::HashSet<String> = all.iter().map(|e| e.name.to_lowercase()).collect();
         for (id, _) in self.subs.iter().filter(|(_, n)| !lower.contains(&n.to_lowercase())) {
             self.thread.remove(*id);
@@ -725,6 +743,38 @@ impl WatchSet {
         }
     }
 
+    /// The watch of the top-level folder `folder` (`subs[i]`) ended with error `e`. If the
+    /// folder is still there (after a network blip, say), it is watched again and checked for
+    /// what changed meanwhile; if it is gone, the root's watch reports that. A watch that the
+    /// server refuses, or that keeps failing, would fail again at once, and each failure had
+    /// the folder checked again, endlessly: then one watch covers the whole tree instead. (If
+    /// the server refuses that one too, the set fails and its owner falls back to rescans.)
+    fn sub_failed(&mut self, i: usize, folder: String, e: u32) -> Option<SetMsg> {
+        self.subs.remove(i);
+        let path = format!("{}\\{folder}", self.root);
+        if !super::walk::stat(&path).is_some_and(|st| super::walk::descend_into(st.attrs, st.tag)) {
+            return None;
+        }
+        let now = Instant::now();
+        let f = self.failures.entry(folder.to_lowercase()).or_insert((now, 0));
+        if now.duration_since(f.0) > FAILURES_WITHIN {
+            *f = (now, 0);
+        }
+        f.1 += 1;
+        let again = !refused(e) && f.1 < MAX_FAILURES;
+        if again {
+            crate::log_warn!("{path}: change monitoring stopped (error {e}); watching it again");
+        } else {
+            crate::log_warn!("{path}: can't be watched on its own (error {e}); watching all of {} with one watch", self.root);
+        }
+        if !again || self.add_sub(&folder).is_err_and(|e| !skippable(e)) {
+            if let Err(e) = self.go_single() {
+                return Some(SetMsg::Failed(e));
+            }
+        }
+        Some(SetMsg::LostFolder(folder))
+    }
+
     /// The next report, or None after `timeout` without one.
     pub fn recv(&mut self, timeout: Duration) -> Option<SetMsg> {
         let deadline = Instant::now() + timeout;
@@ -760,18 +810,9 @@ impl WatchSet {
                 WatchMsg::Overflow if is_root => return Some(SetMsg::LostAll),
                 WatchMsg::Overflow if sub.is_some() => return Some(SetMsg::LostFolder(folder)),
                 WatchMsg::Error(e) if is_root => return Some(SetMsg::Failed(e)),
-                WatchMsg::Error(_) if sub.is_some() => {
-                    // A folder's watch ended. Still there (e.g. a network blip): watch it again
-                    // and catch up on it. Gone: the root's watch reports that.
-                    self.subs.remove(sub.unwrap_or_default());
-                    let path = format!("{}\\{folder}", self.root);
-                    if super::walk::stat(&path).is_some_and(|st| super::walk::descend_into(st.attrs, st.tag)) {
-                        if self.add_sub(&folder).is_err_and(|e| !skippable(e)) {
-                            if let Err(e) = self.go_single() {
-                                return Some(SetMsg::Failed(e));
-                            }
-                        }
-                        return Some(SetMsg::LostFolder(folder));
+                WatchMsg::Error(e) if sub.is_some() => {
+                    if let Some(m) = self.sub_failed(sub.unwrap_or_default(), folder, e) {
+                        return Some(m);
                     }
                 }
                 // From a watch replaced or removed meanwhile: its replacement covers it.
@@ -782,10 +823,10 @@ impl WatchSet {
 }
 
 /// The root's own entries.
-fn top_level(root: &str) -> Result<Vec<super::walk::RawEntry>, u32> {
+fn top_level(root: &str, compat: &super::walk::ListCompat) -> Result<Vec<super::walk::RawEntry>, u32> {
     let mut buf = Vec::new();
     let mut out = Vec::new();
-    super::walk::list_dir(&long_path_w(root), &mut buf, &mut super::walk::Batch::default(), 256 << 10, |batch, _| {
+    super::walk::list_dir(&long_path_w(root), &mut buf, &mut super::walk::Batch::default(), 256 << 10, compat, |batch, _| {
         out.extend(batch.iter().map(|e| e.to_raw()));
         true
     })?;
@@ -834,6 +875,10 @@ mod tests {
         d
     }
 
+    fn compat() -> Arc<super::super::walk::ListCompat> {
+        Arc::new(super::super::walk::ListCompat::new("test"))
+    }
+
     /// Collect events until `pred` holds for one of them (or fail after a few seconds).
     fn wait_for(s: &mut WatchSet, what: &str, pred: impl Fn(&SetMsg) -> bool) -> Vec<SetMsg> {
         let t = Instant::now();
@@ -860,7 +905,7 @@ mod tests {
         for f in ["a", "b"] {
             std::fs::create_dir(d.join(f)).unwrap();
         }
-        let mut s = WatchSet::open_with(d.to_str().unwrap(), true, 64 << 10, None, MAX_QUEUED, "test").unwrap();
+        let mut s = WatchSet::open_with(d.to_str().unwrap(), true, 64 << 10, None, MAX_QUEUED, "test", compat()).unwrap();
         assert_eq!(s.split_count(), 2);
         // Changes deep in a folder arrive with the folder's name in front.
         std::fs::create_dir(d.join("a").join("deep")).unwrap();
@@ -902,7 +947,7 @@ mod tests {
         // A burst in one folder while the consumer is busy elsewhere, with room for only 1000
         // waiting changes: the rest of that folder's changes are dropped, and its watch (not
         // the whole share) reports them lost once the consumer is back.
-        let mut s = WatchSet::open_with(d.to_str().unwrap(), true, 64 << 10, Some(4096), 1000, "test").unwrap();
+        let mut s = WatchSet::open_with(d.to_str().unwrap(), true, 64 << 10, Some(4096), 1000, "test", compat()).unwrap();
         for i in 0..3000 {
             std::fs::write(d.join("busy").join(format!("file number {i:05} with a long name.txt")), b"").unwrap();
         }
@@ -921,6 +966,38 @@ mod tests {
             })
             .collect();
         assert!(!reports.is_empty() && reports.iter().all(|r| r == "busy"), "{reports:?}");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_folder_watch_that_keeps_failing_is_replaced_by_one_watch() {
+        let d = tmp("failing");
+        for f in ["a", "b"] {
+            std::fs::create_dir(d.join(f)).unwrap();
+        }
+        let open = || WatchSet::open_with(d.to_str().unwrap(), true, 64 << 10, None, MAX_QUEUED, "test", compat()).unwrap();
+        let fail = |s: &mut WatchSet, e: u32| {
+            let i = s.subs.iter().position(|(_, n)| n == "a").unwrap();
+            match s.sub_failed(i, "a".into(), e) {
+                Some(SetMsg::LostFolder(f)) => assert_eq!(f, "a"),
+                _ => panic!("the folder must be checked"),
+            }
+        };
+        // Refused by the server: it would be refused again at once, and each refusal had the
+        // folder checked again, without end. One watch for everything instead.
+        let mut s = open();
+        assert_eq!(s.split_count(), 2);
+        fail(&mut s, 87);
+        assert_eq!(s.split_count(), 0);
+        drop(s);
+        // Another error: watched again, until it has failed three times in a row.
+        let mut s = open();
+        fail(&mut s, 64);
+        fail(&mut s, 64);
+        assert_eq!(s.split_count(), 2);
+        fail(&mut s, 64);
+        assert_eq!(s.split_count(), 0);
         drop(s);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -956,7 +1033,7 @@ mod tests {
     #[test]
     fn burst_while_the_consumer_is_busy_is_kept() {
         let d = tmp("busy");
-        let mut s = WatchSet::open(d.to_str().unwrap(), false, "test").unwrap();
+        let mut s = WatchSet::open(d.to_str().unwrap(), false, "test", compat()).unwrap();
         // Thousands of small batches before the consumer takes the first one (as while the
         // index is busy with an earlier batch).
         let n = 4000;
@@ -1002,7 +1079,7 @@ mod tests {
             .map(|i| {
                 let p = d.join(format!("w{i}"));
                 std::fs::create_dir(&p).unwrap();
-                WatchSet::open(p.to_str().unwrap(), false, "bench").unwrap()
+                WatchSet::open(p.to_str().unwrap(), false, "bench", compat()).unwrap()
             })
             .collect();
         std::thread::sleep(Duration::from_secs(1));
@@ -1019,7 +1096,7 @@ mod tests {
     fn single_watch_reports_relative_paths() {
         let d = tmp("single");
         std::fs::create_dir(d.join("a")).unwrap();
-        let mut s = WatchSet::open(d.to_str().unwrap(), false, "test").unwrap();
+        let mut s = WatchSet::open(d.to_str().unwrap(), false, "test", compat()).unwrap();
         assert_eq!(s.split_count(), 0);
         std::fs::write(d.join("a").join("x.txt"), b"x").unwrap();
         wait_for(&mut s, "a\\x.txt", |m| has_event(m, &Event::Added("a\\x.txt".into())));

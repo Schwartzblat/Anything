@@ -11,17 +11,20 @@
 //! * Quick scans list only directories whose modification time changed; resumed scans skip
 //!   what an interrupted first scan already listed (see `ScanMode`).
 //! * Network errors are retried in rounds; the number of parallel requests can auto-tune.
+//! * Servers that refuse some of these requests (see `ListCompat`) get smaller or simpler
+//!   ones, down to FindFirstFileExW.
 
 use super::Shared;
 use crate::db::{f, flags_from_attrs, NONE};
 use crate::util::{filetime_to_unix, long_path_w, thousands, OwnedHandle};
 use parking_lot::{Condvar, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FileBasicInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, GetFileAttributesExW, GetFileExInfoStandard, GetFileInformationByHandleEx, FILE_BASIC_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, WIN32_FILE_ATTRIBUTE_DATA,
+    CreateFileW, FileBasicInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FindClose, FindExInfoStandard, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetFileAttributesExW,
+    GetFileExInfoStandard, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW,
 };
 
 #[derive(Clone)]
@@ -96,6 +99,13 @@ impl Batch {
         self.items.clear();
     }
 
+    /// Remove the last entry.
+    fn pop(&mut self) {
+        if self.items.pop().is_some() {
+            self.names.truncate(self.items.last().map_or(0, |it| it.name_end as usize));
+        }
+    }
+
     /// Bytes held (to give a batch grown by a huge directory back).
     fn capacity_bytes(&self) -> usize {
         self.names.capacity() + self.items.capacity() * std::mem::size_of::<BatchItem>()
@@ -155,6 +165,31 @@ impl Batch {
         }
         used
     }
+
+    /// Append one entry found by FindFirstFileExW / FindNextFileW (`.` and `..` included).
+    fn push_found(&mut self, fd: &WIN32_FIND_DATAW) {
+        let n = fd.cFileName.iter().position(|&c| c == 0).unwrap_or(fd.cFileName.len());
+        let name = &fd.cFileName[..n];
+        if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
+            return;
+        }
+        if name.iter().all(|&c| c < 0x80) {
+            self.names.extend(name.iter().map(|&c| c as u8 as char));
+        } else {
+            self.names.extend(char::decode_utf16(name.iter().copied()).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)));
+        }
+        let ft = |t: &windows_sys::Win32::Foundation::FILETIME| filetime_to_unix(((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64);
+        self.items.push(BatchItem {
+            name_end: self.names.len() as u32,
+            attrs: fd.dwFileAttributes,
+            size: ((fd.nFileSizeHigh as u64) << 32) | fd.nFileSizeLow as u64,
+            mtime: ft(&fd.ftLastWriteTime),
+            ctime: ft(&fd.ftCreationTime),
+            atime: ft(&fd.ftLastAccessTime),
+            // WIN32_FIND_DATAW.dwReserved0 holds the reparse tag for reparse points.
+            tag: if fd.dwFileAttributes & 0x400 != 0 { fd.dwReserved0 } else { 0 },
+        });
+    }
 }
 
 /// Append a UTF-16 (little endian) name as UTF-8; unpaired surrogates become U+FFFD, as with
@@ -169,6 +204,16 @@ fn push_utf16le(out: &mut String, name: &[u8]) {
     }
 }
 
+/// A path as `list_dir` takes it (extended-length, maybe NUL-terminated) as users write it.
+fn display_path(w: &[u16]) -> String {
+    let s = crate::util::from_wide(w);
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+    }
+}
+
 /// Should a folder scan descend into this directory? Junctions and symbolic links ("name
 /// surrogates") are skipped: they point elsewhere and can loop. Other reparse points (OneDrive
 /// and other cloud-file folders, DFS links, dedup…) are ordinary folders with content.
@@ -179,11 +224,109 @@ pub fn descend_into(attrs: u32, tag: u32) -> bool {
     attrs & DIRECTORY != 0 && (attrs & REPARSE_POINT == 0 || tag & NAME_SURROGATE == 0)
 }
 
+const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_NO_MORE_FILES: u32 = 18;
+const ERROR_CANCELLED: u32 = 1223;
 
 /// Errors worth retrying (network hiccups).
 pub fn is_transient(e: u32) -> bool {
     matches!(e, 21 | 53 | 54 | 55 | 59 | 64 | 121 | 240 | 1222 | 1231 | 1236 | 1450 | 2250 | 6118)
+}
+
+/// Errors with which a server refuses a kind of listing request (rather than failing to read
+/// the folder): "the parameter is incorrect" (87, also for an unknown information class),
+/// "incorrect function", "not supported" and "invalid level".
+fn refused(e: u32) -> bool {
+    matches!(e, 1 | 50 | 87 | 124)
+}
+
+/// The smallest listing request; one refused at this size is not tried smaller.
+const MIN_REQUEST: usize = 4096;
+/// A first request up to this size that is refused is tried again without asking to restart
+/// the listing before it is tried smaller. (Larger ones are refused for their size: SMB servers
+/// that negotiate older versions take at most 64 KB.)
+const RESTART_SUSPECT: usize = 64 << 10;
+
+/// What the server of a folder volume accepts for listings. Windows servers take every request
+/// `list_dir` makes, but others may refuse some (error 87, "the parameter is incorrect"):
+/// requests larger than the size they negotiated, the request that restarts a listing, or the
+/// listing class altogether. A refused request is made again smaller or simpler, and once that
+/// is accepted, later listings of the volume start out that way (until the program restarts).
+/// If no form is accepted, the folder is listed with FindFirstFileExW, which asks for the class
+/// that every server supports.
+pub struct ListCompat {
+    /// The volume, for the log.
+    name: String,
+    /// Largest request to make (no limit until a request is refused for its size).
+    max_bytes: AtomicUsize,
+    /// The first request of a listing doesn't ask to restart it (a new handle starts at the
+    /// beginning anyway).
+    no_restart: AtomicBool,
+    /// List with FindFirstFileExW.
+    use_find: AtomicBool,
+    sim: SimServer,
+}
+
+/// Refusals made up for testing (`ANY_SIM_LIST`, or set by unit tests).
+#[derive(Default)]
+struct SimServer {
+    /// Requests larger than this are refused (0: any size is fine).
+    max_bytes: AtomicUsize,
+    /// Requests that restart a listing are refused.
+    restart: AtomicBool,
+    /// Every request is refused (FindFirstFileExW still works).
+    all: AtomicBool,
+    /// A listing's requests after the first fail with this error (0: they don't).
+    later: AtomicU32,
+}
+
+impl SimServer {
+    /// The error the simulated server answers this request with, if any.
+    fn answer(&self, first: bool, restart: bool, bytes: usize) -> Option<u32> {
+        let max = self.max_bytes.load(Ordering::Relaxed);
+        if self.all.load(Ordering::Relaxed) || (restart && self.restart.load(Ordering::Relaxed)) || (max > 0 && bytes > max) {
+            return Some(87);
+        }
+        match self.later.load(Ordering::Relaxed) {
+            e if e != 0 && !first => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl ListCompat {
+    pub fn new(name: &str) -> ListCompat {
+        let c = ListCompat { name: name.to_string(), max_bytes: AtomicUsize::new(usize::MAX), no_restart: AtomicBool::new(false), use_find: AtomicBool::new(false), sim: SimServer::default() };
+        // ANY_SIM_LIST=<largest request accepted, in bytes>,restart,all (any of them, in any
+        // order): has every volume's server refuse those requests. Not set = no effect.
+        if let Ok(v) = std::env::var("ANY_SIM_LIST") {
+            for t in v.split(',').map(str::trim) {
+                match t {
+                    "restart" => c.sim.restart.store(true, Ordering::Relaxed),
+                    "all" => c.sim.all.store(true, Ordering::Relaxed),
+                    _ => c.sim.max_bytes.store(t.parse().unwrap_or(0), Ordering::Relaxed),
+                }
+            }
+        }
+        c
+    }
+
+    /// A listing that the server refused in some form succeeded in this one: list that way from
+    /// now on.
+    fn learn(&self, cap: Option<usize>, no_restart: bool, find: bool, e: u32) {
+        let name = &self.name;
+        if no_restart && !self.no_restart.swap(true, Ordering::Relaxed) {
+            crate::log_warn!("{name}: the server refused a request to restart a folder listing (error {e}); listing without it");
+        }
+        if let Some(cap) = cap {
+            if self.max_bytes.fetch_min(cap, Ordering::Relaxed) > cap {
+                crate::log_warn!("{name}: the server refused larger folder listing requests (error {e}); asking for at most {} KB at a time", cap >> 10);
+            }
+        }
+        if find && !self.use_find.swap(true, Ordering::Relaxed) {
+            crate::log_warn!("{name}: the server refused folder listing requests (error {e}); listing folders with FindFirstFile");
+        }
+    }
 }
 
 // ------------------------------------------------------------------ simulated network (testing)
@@ -244,7 +387,10 @@ fn sim_failure() -> bool {
 /// Returns the directory's own modification time, read from its handle *before* listing. The
 /// time a parent's listing shows for a subfolder is a copy NTFS updates lazily (it can lag
 /// until the folder is opened), so it can't tell whether the folder changed.
-pub fn list_dir(path: &[u16], buf: &mut Vec<u64>, batch: &mut Batch, max_bytes: usize, mut sink: impl FnMut(&Batch, Option<u32>) -> bool) -> Result<u32, u32> {
+///
+/// `compat` holds what the volume's server accepts; a request it refuses is made again in a
+/// form it may accept (see `ListCompat`).
+pub fn list_dir(path: &[u16], buf: &mut Vec<u64>, batch: &mut Batch, max_bytes: usize, compat: &ListCompat, mut sink: impl FnMut(&Batch, Option<u32>) -> bool) -> Result<u32, u32> {
     sim_round_trip();
     if sim_failure() {
         return Err(64); // ERROR_NETNAME_DELETED
@@ -265,42 +411,147 @@ pub fn list_dir(path: &[u16], buf: &mut Vec<u64>, batch: &mut Batch, max_bytes: 
             0
         }
     };
-    if buf.len() < 512 {
-        buf.resize(512, 0);
-    }
-    let mut first = true;
     // The entries of the previous request stay in `batch` until the next request has
     // answered: only then is it known whether they were the last ones.
     batch.clear();
+    if compat.use_find.load(Ordering::Relaxed) {
+        return list_found(path, batch, own_mtime, 0, &mut sink);
+    }
+    // What the server accepts as far as is known. A refusal lowers these for this listing; they
+    // are passed on to the volume's later listings once a request made that way is answered.
+    let mut cap = max_bytes.min(compat.max_bytes.load(Ordering::Relaxed)).max(MIN_REQUEST);
+    let mut cap_lowered = false;
+    let mut no_restart = compat.no_restart.load(Ordering::Relaxed);
+    // The error of the last refusal, until a request made the new way has been answered.
+    let mut refusal: Option<u32> = None;
+    buf.truncate(cap / 8);
+    buf.resize(buf.len().max(MIN_REQUEST / 8), 0);
+    let mut first = true;
+    // Entries handed to `sink` so far.
+    let mut handed = 0usize;
     loop {
         let bytes = (buf.len() * 8).min(u32::MAX as usize) as u32;
-        let class = if first { FileFullDirectoryRestartInfo } else { FileFullDirectoryInfo };
-        first = false;
+        let restart = first && !no_restart;
+        let class = if restart { FileFullDirectoryRestartInfo } else { FileFullDirectoryInfo };
         sim_round_trip();
-        let ok = unsafe { GetFileInformationByHandleEx(h.0, class, buf.as_mut_ptr() as *mut _, bytes) };
-        if ok == 0 {
-            let e = unsafe { GetLastError() };
-            if e == ERROR_NO_MORE_FILES {
-                return if sink(batch, Some(own_mtime)) { Ok(own_mtime) } else { Err(1223) };
-                // ERROR_CANCELLED
+        let r = match compat.sim.answer(first, restart, bytes as usize) {
+            Some(e) => Err(e),
+            None if unsafe { GetFileInformationByHandleEx(h.0, class, buf.as_mut_ptr() as *mut _, bytes) } != 0 => Ok(()),
+            None => Err(unsafe { GetLastError() }),
+        };
+        if let Err(e) = r {
+            // ERROR_FILE_NOT_FOUND for the first request: nothing in the folder (servers that
+            // don't list "." and ".." say so).
+            if e == ERROR_NO_MORE_FILES || (first && e == ERROR_FILE_NOT_FOUND) {
+                if let Some(e) = refusal.take() {
+                    compat.learn(cap_lowered.then_some(cap), no_restart, false, e);
+                }
+                return if sink(batch, Some(own_mtime)) { Ok(own_mtime) } else { Err(ERROR_CANCELLED) };
+            }
+            if refused(e) {
+                refusal = Some(e);
+                if restart && bytes as usize <= RESTART_SUSPECT {
+                    no_restart = true;
+                    continue;
+                }
+                if bytes as usize > MIN_REQUEST {
+                    cap = (bytes as usize / 4).max(MIN_REQUEST);
+                    cap_lowered = true;
+                    buf.truncate(cap / 8);
+                    continue;
+                }
+                // Refused in every form: the rest of the folder comes from FindFirstFileExW.
+                if !batch.is_empty() {
+                    if !sink(batch, None) {
+                        return Err(ERROR_CANCELLED);
+                    }
+                    handed += batch.len();
+                    batch.clear();
+                }
+                let r = list_found(path, batch, own_mtime, handed, &mut sink);
+                if r.is_ok() {
+                    compat.learn(None, false, true, e);
+                }
+                return r;
             }
             // What was read before the failure is still handed over.
             if !batch.is_empty() && !sink(batch, None) {
-                return Err(1223);
+                return Err(ERROR_CANCELLED);
             }
             return Err(e);
         }
+        if let Some(e) = refusal.take() {
+            compat.learn(cap_lowered.then_some(cap), no_restart, false, e);
+        }
+        first = false;
         if !batch.is_empty() {
             if !sink(batch, None) {
-                return Err(1223);
+                return Err(ERROR_CANCELLED);
             }
+            handed += batch.len();
             batch.clear();
         }
         let used = batch.parse(unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, bytes as usize) });
         // A (nearly) full buffer means a big directory: fetch the rest in bigger requests.
-        if used * 4 >= bytes as usize * 3 && (bytes as usize) < max_bytes {
-            let nb = (bytes as usize * 4).min(max_bytes);
+        if used * 4 >= bytes as usize * 3 && (bytes as usize) < cap {
+            let nb = (bytes as usize * 4).min(cap);
             buf.resize(nb / 8, 0);
+        }
+    }
+}
+
+/// List a folder with FindFirstFileExW, for servers that refuse `list_dir`'s own requests. It
+/// asks for the class with short names, which every SMB server supports. The first `skip`
+/// entries were handed over already (by requests made before the server refused one), and the
+/// listing comes in the same order. `sink` and the result are as for `list_dir`.
+fn list_found(path: &[u16], batch: &mut Batch, own_mtime: u32, mut skip: usize, sink: &mut impl FnMut(&Batch, Option<u32>) -> bool) -> Result<u32, u32> {
+    struct FindHandle(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for FindHandle {
+        fn drop(&mut self) {
+            unsafe { FindClose(self.0) };
+        }
+    }
+    /// Entries handed over at a time (a folder with up to this many comes in one call).
+    const AT_ONCE: usize = 2048;
+    let mut pattern: Vec<u16> = path.iter().copied().take_while(|&c| c != 0).collect();
+    if pattern.last() != Some(&(b'\\' as u16)) {
+        pattern.push(b'\\' as u16);
+    }
+    pattern.extend([b'*' as u16, 0]);
+    let mut fd: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    sim_round_trip();
+    let h = unsafe { FindFirstFileExW(pattern.as_ptr(), FindExInfoStandard, &mut fd as *mut _ as *mut _, FindExSearchNameMatch, std::ptr::null(), 0) };
+    if h == INVALID_HANDLE_VALUE {
+        return match unsafe { GetLastError() } {
+            // Nothing in the folder.
+            ERROR_FILE_NOT_FOUND if sink(batch, Some(own_mtime)) => Ok(own_mtime),
+            ERROR_FILE_NOT_FOUND => Err(ERROR_CANCELLED),
+            e => Err(e),
+        };
+    }
+    let h = FindHandle(h);
+    loop {
+        let before = batch.len();
+        batch.push_found(&fd);
+        if skip > 0 && batch.len() > before {
+            batch.pop();
+            skip -= 1;
+        }
+        if batch.len() >= AT_ONCE {
+            if !sink(batch, None) {
+                return Err(ERROR_CANCELLED);
+            }
+            batch.clear();
+        }
+        if unsafe { FindNextFileW(h.0, &mut fd) } == 0 {
+            let e = unsafe { GetLastError() };
+            if e == ERROR_NO_MORE_FILES {
+                return if sink(batch, Some(own_mtime)) { Ok(own_mtime) } else { Err(ERROR_CANCELLED) };
+            }
+            if !batch.is_empty() && !sink(batch, None) {
+                return Err(ERROR_CANCELLED);
+            }
+            return Err(e);
         }
     }
 }
@@ -912,6 +1163,9 @@ fn scan_roots(shared: &Shared, roots: &[(u32, &str)], hint_epoch: u64, p: &ScanP
     if tops.is_empty() {
         return ScanResult { root_error: Some(3), ..Default::default() }; // ERROR_PATH_NOT_FOUND
     }
+    let compat = shared.list_compat(&volume_path);
+    // Folders that can't be read and won't be retried (the first few of a scan) are logged.
+    let logged = AtomicUsize::new(0);
     let mut top_ids: Vec<u32> = tops.iter().map(|t| t.0).collect();
     top_ids.sort_unstable();
     let is_top = |id: u32| top_ids.binary_search(&id).is_ok();
@@ -1025,9 +1279,13 @@ fn scan_roots(shared: &Shared, roots: &[(u32, &str)], hint_epoch: u64, p: &ScanP
         let path_rules = !exclude.path_keys.is_empty();
         let mut subdirs = Subdirs::default();
         let mut attempt = 0u32;
+        // Did the (last) listing hand over entries (before it failed, if it did)?
+        let mut read_some;
         let res = loop {
             subdirs.clear();
-            let r = list_dir(pathz, buf, batch, p.max_buf, |batch, done| {
+            read_some = false;
+            let r = list_dir(pathz, buf, batch, p.max_buf, &compat, |batch, done| {
+                read_some = true;
                 // The exclusion rules are matched before the index is locked.
                 skip.clear();
                 if entry_rules || path_rules {
@@ -1117,17 +1375,33 @@ fn scan_roots(shared: &Shared, roots: &[(u32, &str)], hint_epoch: u64, p: &ScanP
             Err(1223) => (subdirs.under(job.path), None),
             Err(e) => {
                 errors.fetch_add(1, Ordering::Relaxed);
+                // (Not folders that are gone or that the user may not open: those are common.)
+                let gave_up = || {
+                    if !matches!(e, 2 | 3 | 5) && logged.fetch_add(1, Ordering::Relaxed) < 10 {
+                        crate::log_warn!("{}: can't be read (error {e})", display_path(&job.path));
+                    }
+                };
                 if is_top(job.dir) {
-                    // The only subtree: the scan has failed. One of several (a new folder
-                    // that was deleted again before its turn): the others go on.
-                    if single {
+                    // The only subtree: the scan has failed (the share is offline, say), and
+                    // the volume's task tries again later. Not if the folder was read in part
+                    // and the error doesn't look like a network hiccup: each try would scan
+                    // everything below it again and fail the same way, again and again. It
+                    // then counts as one more unreadable folder: its entries stay as they
+                    // were, and the next scan reads it again. One of several subtrees (a new
+                    // folder that was deleted again before its turn): the others go on.
+                    if single && (!read_some || is_transient(e)) {
                         *root_error.lock() = Some(e);
+                    } else if single {
+                        gave_up();
                     }
                     return (subdirs.under(job.path), None);
                 }
                 // Subfolders found before the failure are still worth scanning; the folder
                 // itself is retried later if the error looks like a network hiccup.
                 let retry = if is_transient(e) && !stop() { Some(job.clone()) } else { None };
+                if retry.is_none() && !stop() {
+                    gave_up();
+                }
                 (subdirs.under(job.path), retry)
             }
         }
@@ -1654,7 +1928,7 @@ mod tests {
             let mut calls: Vec<(usize, bool)> = Vec::new();
             let mut names: Vec<String> = Vec::new();
             let mut buf = vec![0u64; 512];
-            let r = list_dir(&long_path_w(&p.display().to_string()), &mut buf, &mut Batch::default(), max, |b, done| {
+            let r = list_dir(&long_path_w(&p.display().to_string()), &mut buf, &mut Batch::default(), max, &ListCompat::new("t"), |b, done| {
                 calls.push((b.len(), done.is_some()));
                 names.extend(b.iter().map(|e| e.name.to_string()));
                 true
@@ -1678,9 +1952,115 @@ mod tests {
         assert_eq!(names[299], "a file with a rather long name 0299.txt");
         // Stopped by the sink.
         let mut buf = vec![0u64; 512];
-        let r = list_dir(&long_path_w(&base.join("big").display().to_string()), &mut buf, &mut Batch::default(), 4096, |_, _| false);
+        let r = list_dir(&long_path_w(&base.join("big").display().to_string()), &mut buf, &mut Batch::default(), 4096, &ListCompat::new("t"), |_, _| false);
         assert_eq!(r, Err(1223));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A folder holding `n` files with long names (about 150 bytes each in a listing, so 1,000
+    /// of them need more than 64 KB).
+    fn big_folder(name: &str, n: usize) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("any_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        for i in 0..n {
+            std::fs::write(base.join(format!("a file with a rather long name, number {i:05}.txt")), b"").unwrap();
+        }
+        base
+    }
+
+    /// List `dir` as a scan of a share does (requests grow up to 1 MB); the names (sorted),
+    /// or the error.
+    fn list_all(dir: &std::path::Path, compat: &ListCompat) -> Result<Vec<String>, u32> {
+        let mut names = Vec::new();
+        let mut done = false;
+        list_dir(&long_path_w(&dir.display().to_string()), &mut Vec::new(), &mut Batch::default(), 1 << 20, compat, |b, last| {
+            assert!(!done, "entries after the last call");
+            names.extend(b.iter().map(|e| e.name.to_string()));
+            done = last.is_some();
+            true
+        })?;
+        assert!(done);
+        names.sort();
+        Ok(names)
+    }
+
+    #[test]
+    fn listings_the_server_refuses_are_made_in_a_form_it_accepts() {
+        let base = big_folder("refused_test", 3000);
+        std::fs::create_dir_all(base.join("empty")).unwrap();
+        let want = list_all(&base, &ListCompat::new("t")).unwrap();
+        assert_eq!(want.len(), 3001);
+        let sim = |f: &dyn Fn(&SimServer)| {
+            let c = ListCompat::new("t");
+            f(&c.sim);
+            c
+        };
+        // Requests over 64 KB refused (older SMB versions): the rest comes in 64 KB requests,
+        // and later listings ask for no more.
+        let c = sim(&|s| s.max_bytes.store(64 << 10, Ordering::Relaxed));
+        assert_eq!(list_all(&base, &c).as_ref(), Ok(&want));
+        assert_eq!(c.max_bytes.load(Ordering::Relaxed), 64 << 10);
+        assert!(!c.no_restart.load(Ordering::Relaxed) && !c.use_find.load(Ordering::Relaxed));
+        assert_eq!(list_all(&base, &c).as_ref(), Ok(&want));
+        // The request that restarts a listing refused.
+        let c = sim(&|s| s.restart.store(true, Ordering::Relaxed));
+        assert_eq!(list_all(&base, &c).as_ref(), Ok(&want));
+        assert!(c.no_restart.load(Ordering::Relaxed));
+        assert_eq!(c.max_bytes.load(Ordering::Relaxed), usize::MAX);
+        // Every request refused: FindFirstFileExW, also for an empty folder.
+        let c = sim(&|s| s.all.store(true, Ordering::Relaxed));
+        assert_eq!(list_all(&base, &c).as_ref(), Ok(&want));
+        assert!(c.use_find.load(Ordering::Relaxed));
+        assert_eq!(list_all(&base.join("empty"), &c), Ok(Vec::new()));
+        // Refused part way through: FindFirstFileExW goes on after the entries handed over
+        // already, with none twice (`list_all` would show them twice) and none missing.
+        let c = sim(&|s| s.later.store(87, Ordering::Relaxed));
+        assert_eq!(list_all(&base, &c).as_ref(), Ok(&want));
+        assert!(c.use_find.load(Ordering::Relaxed));
+        // Other errors are not refusals: nothing is learned from them.
+        let c = sim(&|s| s.later.store(59, Ordering::Relaxed));
+        assert_eq!(list_all(&base, &c), Err(59));
+        assert!(c.max_bytes.load(Ordering::Relaxed) == usize::MAX && !c.no_restart.load(Ordering::Relaxed) && !c.use_find.load(Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_top_folder_that_fails_part_way_does_not_fail_the_scan() {
+        let base = big_folder("partial_top_test", 1500);
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        std::fs::write(base.join("sub").join("inner.txt"), b"1").unwrap();
+        let path = crate::util::normalize_folder_path(&base.display().to_string());
+        let none = crate::index::exclude::Excluder::default();
+        let scan = |f: &dyn Fn(&SimServer)| {
+            let shared = Shared::new(std::env::temp_dir(), crate::config::Config::default(), Db::new());
+            let (root, epoch) = {
+                let mut db = shared.db.write();
+                let v = db.add_volume(VolKind::Folder, &path);
+                (db.volume(v).unwrap().root, db.epoch)
+            };
+            f(&shared.list_compat(&path).sim);
+            let p = ScanParams { threads: 4, max_buf: 1 << 20, mode: ScanMode::Full, adaptive: false, exclude: &none, status_key: "t" };
+            let r = scan_tree(&shared, root, epoch, &path, &p, &|| false);
+            (r, names(&shared))
+        };
+        let (r, all) = scan(&|_| {});
+        assert!(r.completed && r.root_error.is_none() && r.errors == 0, "{r:?}");
+        assert_eq!(all.len(), 1500 + 2);
+        // A server that refuses requests over 64 KB: the whole share is indexed.
+        let (r, got) = scan(&|s| s.max_bytes.store(64 << 10, Ordering::Relaxed));
+        assert!(r.completed && r.root_error.is_none() && r.errors == 0, "{r:?}");
+        assert_eq!(got, all);
+        // The top folder fails after its first request, with an error that won't pass: the
+        // scan finishes with what it could read (it used to count as the share being
+        // offline, so it was scanned again and again).
+        let (r, got) = scan(&|s| s.later.store(1117, Ordering::Relaxed));
+        assert!(r.completed && r.root_error.is_none() && r.errors > 0, "{r:?}");
+        assert!(!got.is_empty() && got.len() < all.len());
+        // Failing at once is still a failed scan (offline, say).
+        std::fs::remove_dir_all(&base).unwrap();
+        let (r, _) = scan(&|_| {});
+        assert!(r.root_error.is_some(), "{r:?}");
     }
 
     #[test]

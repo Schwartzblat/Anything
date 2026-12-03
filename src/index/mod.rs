@@ -37,6 +37,8 @@ pub struct Shared {
     /// Readers waiting in [`Shared::read_db`] or [`Shared::try_read_db_for`] for a change to
     /// the index to finish: see [`Shared::readers_waiting`].
     waiting: AtomicUsize,
+    /// What the server of each folder volume accepts for listings (lower-case path).
+    list_compat: Mutex<HashMap<String, Arc<walk::ListCompat>>>,
 }
 
 /// Marks a long read for as long as it lives (see [`Shared::long_read`]).
@@ -78,7 +80,13 @@ impl Shared {
             save_lock: Mutex::new(()),
             long_reads: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
+            list_compat: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// What the server of the folder volume `path` accepts for listings, as learned so far.
+    pub fn list_compat(&self, path: &str) -> Arc<walk::ListCompat> {
+        self.list_compat.lock().entry(path.to_lowercase()).or_insert_with(|| Arc::new(walk::ListCompat::new(path))).clone()
     }
 
     /// Read access for searches and pages. Normally a reader waits behind an indexer waiting to
@@ -1596,7 +1604,7 @@ fn folder_task(shared: &Shared, path: &str, monitor: bool, rescan_minutes: u32, 
         }
         // Arm the watcher *before* scanning, so changes made while the scan runs are kept.
         if monitor_ok && watcher.is_none() && Instant::now() >= watch_retry_at {
-            match watch::WatchSet::open(path, network, &key) {
+            match watch::WatchSet::open(path, network, &key, shared.list_compat(path)) {
                 Ok(w) => {
                     if w.split_count() > 0 {
                         log_info!("{key}: watching {} top-level folders separately", w.split_count());
