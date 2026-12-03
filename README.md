@@ -87,8 +87,10 @@ dupe:  sizedupe:  count:100                   duplicate names, duplicate sizes, 
 Turn it on in *Tools → HTTP server…* (port 8080 by default) and open `http://<host>:8080/`. It
 serves only files that are in the index, answers only requests addressed to this computer's
 names or addresses (or names you list), limits each client, and can require a password. The
-password travels in plain text, so use it only on networks you trust. A home folder can
-override the page's CSS, scripts and HTML; *Create starter files* writes examples.
+password travels in plain text, so use it only on networks you trust. Images, video, audio,
+PDF and text open in the browser; HTML, SVG and XML files are always downloaded, so a page
+from the index can't run scripts on the server's site. A home folder can override the page's
+CSS, scripts and HTML; *Create starter files* writes examples.
 
 ```
 GET /?search=<query>&json=1&offset=0&count=100&sort=name|path|size|date_modified|...&ascending=1

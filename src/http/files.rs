@@ -1,6 +1,6 @@
 //! Decide how a file is sent: displayed by the browser (images, video, audio, PDF, text, …)
 //! or downloaded. Files with unknown extensions are sniffed: anything that looks like text
-//! is shown as text.
+//! is shown as text. Formats that can run scripts (HTML, SVG, XML) are only ever downloaded.
 
 /// How to serve one file.
 #[derive(Debug, Clone, PartialEq)]
@@ -8,8 +8,8 @@ pub struct Kind {
     pub ctype: String,
     /// `Content-Disposition: inline` (browser shows it) vs `attachment` (download).
     pub inline: bool,
-    /// Send `Content-Security-Policy: sandbox` (no scripts) — for formats that can carry
-    /// active content (HTML, SVG, XML) coming from arbitrary files on disk.
+    /// Send `Content-Security-Policy: sandbox` (no scripts), in case a browser shows the file
+    /// after all: for formats that can carry active content (HTML, SVG, XML).
     pub sandbox: bool,
 }
 
@@ -58,13 +58,21 @@ pub fn classify(name: &str, head: &[u8], len: u64, trusted: bool) -> Kind {
     if let Some(m) = media {
         return k(m, true, false);
     }
-    match ext.as_str() {
-        "svg" => return k("image/svg+xml", true, !trusted),
-        "html" | "htm" | "xhtml" | "shtml" => {
-            // Foreign HTML is rendered with scripts disabled; the home folder's own pages run.
-            return k("text/html", true, !trusted);
+    if active(&ext) {
+        // Shown by the browser, a page from the index would run its scripts as part of this
+        // site: it could search the index, read files and send them anywhere, with the
+        // visitor's password (cross-site scripting). So these are downloaded, under a type no
+        // browser renders. The home folder's own pages are the site itself and run.
+        if !trusted {
+            return k("application/octet-stream", false, true);
         }
-        "xml" | "xsl" | "xslt" | "rss" | "atom" | "plist" => return k("text/xml", len <= MAX_INLINE_TEXT, true),
+        return match ext.as_str() {
+            "svg" => k("image/svg+xml", true, false),
+            "html" | "htm" | "xhtml" | "xht" | "shtml" | "shtm" => k("text/html", true, false),
+            _ => k("text/xml", len <= MAX_INLINE_TEXT, true),
+        };
+    }
+    match ext.as_str() {
         "css" if trusted => return k("text/css; charset=utf-8", true, false),
         "js" | "mjs" if trusted => return k("text/javascript; charset=utf-8", true, false),
         "json" | "geojson" | "webmanifest" => {
@@ -76,6 +84,13 @@ pub fn classify(name: &str, head: &[u8], len: u64, trusted: bool) -> Kind {
         return k(&text_type(head, "text/plain"), len <= MAX_INLINE_TEXT, false);
     }
     k("application/octet-stream", false, false)
+}
+
+/// Formats in which a browser runs scripts: HTML, SVG and XML (whose style sheet can make it a
+/// page). Other text, even HTML in a `.txt` file, goes out as `text/plain` with `nosniff`,
+/// which browsers show as text.
+fn active(ext: &str) -> bool {
+    matches!(ext, "html" | "htm" | "xhtml" | "xht" | "shtml" | "shtm" | "mht" | "mhtml" | "svg" | "svgz" | "xml" | "xsl" | "xslt" | "rss" | "atom" | "plist")
 }
 
 /// Content type with a charset when the sample is UTF-8; for legacy code pages (e.g.
@@ -314,9 +329,16 @@ mod tests {
         assert!(!classify("doc.pdf", b"", 10, false).sandbox, "sandbox breaks Chrome's PDF viewer");
         assert!(!classify("setup.exe", b"MZ", 10, false).inline);
         assert!(!classify("report.docx", b"PK", 10, false).inline);
-        let h = classify("page.html", b"<html>", 10, false);
-        assert!(h.inline && h.sandbox && h.ctype == "text/html");
-        assert!(!classify("page.html", b"<html>", 10, true).sandbox);
+        // Formats that can run scripts are downloaded, under a type browsers don't render.
+        for name in ["page.html", "PAGE.HTM", "doc.xhtml", "saved.mhtml", "logo.svg", "feed.xml", "style.xsl"] {
+            assert_eq!(classify(name, b"<html><script>", 14, false), k("application/octet-stream", false, true), "{name}");
+        }
+        // HTML under another name goes out as text, which nosniff keeps browsers from rendering.
+        assert_eq!(classify("notes.txt", b"<script>alert(1)</script>", 25, false).ctype, "text/plain; charset=utf-8");
+        assert_eq!(classify("page", b"<html><script>", 14, false).ctype, "text/plain; charset=utf-8");
+        // The home folder's own pages run.
+        assert_eq!(classify("page.html", b"<html>", 10, true), k("text/html", true, false));
+        assert_eq!(classify("logo.svg", b"<svg>", 5, true), k("image/svg+xml", true, false));
         // unknown extension: sniffed
         assert_eq!(classify("README", b"hello world\n", 12, false).ctype, "text/plain; charset=utf-8");
         assert!(!classify("blob.xyz", b"ab\0cd", 5, false).inline);
