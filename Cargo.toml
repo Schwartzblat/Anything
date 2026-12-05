@@ -1,6 +1,6 @@
 [package]
 name = "anything"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "A fast, low-memory file name search engine for Windows (NTFS MFT + USN, folder/SMB indexing, HTTP server)"
 license = "MIT"
