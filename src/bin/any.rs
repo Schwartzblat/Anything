@@ -560,6 +560,10 @@ fn cmd_serve(a: &Args) {
     let mut last = String::new();
     while !stop.load(std::sync::atomic::Ordering::SeqCst) {
         std::thread::sleep(std::time::Duration::from_millis(500));
+        // Without a window, editing Anything.ini is how settings are changed.
+        if app.reload_config_if_edited().is_some() {
+            eprintln!("Anything.ini was edited: settings applied");
+        }
         let st = app.shared.status_text();
         if st != last {
             if !st.is_empty() {
