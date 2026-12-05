@@ -748,6 +748,45 @@ fn respond(s: &mut TcpStream, status: &str, ctype: &str, body: &[u8], keep: bool
     respond_pieces(s, status, ctype, &[body], keep, extra, head_only)
 }
 
+/// Refuse a file or folder path: with a small page when a browser asked for a page (a link
+/// to something deleted since, or that may not be sent), as plain text for scripts.
+fn refuse(s: &mut TcpStream, req: &Request, status: &str, why: &str) -> io::Result<()> {
+    let head = req.method == "HEAD";
+    if !req.header("accept").is_some_and(|a| a.contains("text/html")) {
+        return respond(s, status, "text/plain; charset=utf-8", why.as_bytes(), req.keep_alive, "", head);
+    }
+    let (title, text) = if status.starts_with("404") {
+        ("Not found", "This file or folder is not in the index. It may have been moved, renamed or deleted.".to_string())
+    } else {
+        // (the reasons are worded to follow a status line: no capital, no full stop)
+        let mut c = why.chars();
+        let mut text: String = c.next().map(|first| first.to_uppercase().chain(c).collect()).unwrap_or_default();
+        if !text.ends_with(['.', '!', '?']) {
+            text.push('.');
+        }
+        ("Can't be sent", text)
+    };
+    let page = REFUSAL_PAGE.replace("{{STATUS}}", title).replace("{{WHY}}", &home::html_escape(&text));
+    respond(s, status, "text/html; charset=utf-8", page.as_bytes(), req.keep_alive, "", head)
+}
+
+/// The page of [`refuse`], in the colours of the built-in page.
+const REFUSAL_PAGE: &str = r##"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><title>{{STATUS}}</title><link rel="icon" href="/favicon.ico">
+<style>
+html{height:100%;font:15px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;background:#f4f5f8;color:#1b2030}
+body{margin:0;min-height:100%;display:flex;align-items:center;justify-content:center}
+main{max-width:460px;margin:24px;padding:28px 32px;background:#fff;border:1px solid #e3e6ed;border-radius:14px;text-align:center}
+h1{margin:0 0 6px;font-size:19px;font-weight:600}
+p{margin:0 0 20px;color:#5f6779;overflow-wrap:anywhere}
+a,button{display:inline-block;margin:0 4px;padding:8px 16px;border-radius:8px;border:1px solid #d5d9e2;background:none;color:inherit;font:inherit;text-decoration:none;cursor:pointer}
+a{background:#2563eb;border-color:#2563eb;color:#fff}
+@media (prefers-color-scheme:dark){html{background:#101216;color:#e7e9ef}main{background:#181b21;border-color:#262a33}p{color:#959dac}a,button{border-color:#353a46}a{background:#3b74f0;border-color:#3b74f0}}
+</style></head>
+<body><main><h1>{{STATUS}}</h1><p>{{WHY}}</p><button onclick="history.back()">Go back</button><a href="/">Search</a></main></body></html>
+"##;
+
 /// [`respond`] with a body that comes in pieces (sent in order).
 fn respond_pieces(s: &mut TcpStream, status: &str, ctype: &str, body: &[&[u8]], keep: bool, extra: &str, head_only: bool) -> io::Result<()> {
     let len: usize = body.iter().map(|b| b.len()).sum();
@@ -987,7 +1026,7 @@ fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
     };
     match id {
         None => {
-            respond(w, "404 Not Found", "text/plain; charset=utf-8", b"not found in index", keep, "", head)?;
+            refuse(w, req, "404 Not Found", "not found in index")?;
             Ok(keep)
         }
         Some(_) if is_dir && req.qb(&["zip"]) => {
@@ -996,7 +1035,7 @@ fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
             match plan {
                 Ok(plan) => zip::send(w, req, &plan, zip_max),
                 Err((status, why)) => {
-                    respond(w, status, "text/plain; charset=utf-8", why.as_bytes(), keep, "", head)?;
+                    refuse(w, req, status, &why)?;
                     Ok(keep)
                 }
             }
@@ -1009,7 +1048,7 @@ fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
         }
         Some(_) => {
             if let Some(why) = file_refusal(allow_dl, reparse, &full) {
-                respond(w, "403 Forbidden", "text/plain", why.as_bytes(), keep, "", head)?;
+                refuse(w, req, "403 Forbidden", why)?;
                 return Ok(keep);
             }
             send_file(w, req, &full, head, false, false)
@@ -1135,7 +1174,7 @@ fn send_file(w: &mut TcpStream, req: &Request, path: &str, head: bool, trusted: 
     let mut f = match open_served(path, trusted) {
         Ok(f) => f,
         Err(msg) => {
-            respond(w, "403 Forbidden", "text/plain; charset=utf-8", msg.as_bytes(), keep, "", head)?;
+            refuse(w, req, "403 Forbidden", &msg)?;
             return Ok(keep);
         }
     };
@@ -1316,9 +1355,11 @@ fn json_search(ctx: &Ctx, req: &Request, page_size: u32) -> Vec<String> {
         regex: req.qb(&["r", "regex"]),
         // Remote users must not be able to make this machine read every file.
         allow_content: false,
-        // A folder page: only that folder's entries.
+        // A folder page: only that folder's entries, or with `subfolders` (a search on that
+        // page) all that is below it.
         within: req.q(&["folder"]).filter(|f| !f.is_empty()).map(|f| f.to_string()),
-        filter: None,
+        deep: req.qb(&["subfolders"]),
+        filter: req.q(&["filter"]).and_then(type_filter).map(str::to_string),
     };
     // `gen` = the result generation of the first page: later pages come from that same
     // result (if still cached), so scrolling doesn't skip or repeat rows when the index
@@ -1360,6 +1401,22 @@ fn json_search(ctx: &Ctx, req: &Request, page_size: u32) -> Vec<String> {
     vec![out]
 }
 
+/// The search that a `filter=` name stands for: the page's file-type buttons. It is applied
+/// apart from the search text, so it also works with Regex on.
+fn type_filter(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "folder" => "folder:",
+        "file" => "file:",
+        "pic" => "pic:",
+        "video" => "video:",
+        "audio" => "audio:",
+        "doc" => "doc:",
+        "zip" => "zip:",
+        "exe" => "exe:",
+        _ => return None,
+    })
+}
+
 /// What to search for, and the result's order.
 struct SearchSpec {
     q: String,
@@ -1377,14 +1434,16 @@ fn cached_search(ctx: &Ctx, db: &Db, spec: &SearchSpec, want_gen: Option<u64>, c
     let SearchSpec { q, opts, sort, asc, folders_first } = spec;
     let (sort, asc, folders_first) = (*sort, *asc, *folders_first);
     let key = format!(
-        "{q}\u{1}{}{}{}{}{}\u{1}{}\u{1}{}\u{1}{}",
+        "{q}\u{1}{}{}{}{}{}{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
         opts.case as u8,
         opts.whole_word as u8,
         opts.path as u8,
         opts.regex as u8,
         folders_first as u8,
+        opts.deep as u8,
         sort.as_str(),
         asc as u8,
+        opts.filter.as_deref().unwrap_or(""),
         opts.within.as_deref().unwrap_or("")
     );
     let cached = {
@@ -1751,12 +1810,42 @@ mod tests {
         for _ in 0..20 {
             assert!(requests(&addr, &["/api/status"])[0].0.contains("200"));
         }
-        assert!(requests(&addr, &["/nothing/here"])[0].0.contains("404"));
+        // Something not in the index: plain text for a script, a small page for a browser.
+        let r = &requests(&addr, &["/nothing/here"])[0];
+        assert!(r.0.contains("404") && r.1 == "not found in index", "{r:?}");
+        let (status, headers, body) = raw_request(&addr, &format!("GET /D:/data/gone%3Cb%3E.txt HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html,*/*\r\nConnection: close\r\n\r\n"));
+        assert!(status.contains("404") && headers.contains("text/html"), "{status} {headers}");
+        assert!(body.contains("<h1>Not found</h1>") && body.contains("is not in the index") && body.contains("href=\"/\"") && !body.contains("gone"), "{body}");
         // Stopping doesn't wait for anything, and the port is free again at once.
         let t0 = Instant::now();
         server.stop();
         assert!(t0.elapsed() < Duration::from_secs(2), "stop took {:?}", t0.elapsed());
         TcpListener::bind(&addr).expect("the port is released");
+    }
+
+    #[test]
+    fn the_page_searches_below_a_folder_and_by_type() {
+        let (shared, _) = test_shared("below");
+        let ctx = test_ctx(shared);
+        let total = |query: &[(&str, &str)]| {
+            let body = json_search(&ctx, &search_request(query), 100).concat();
+            let rest = body.split_once("\"totalResults\":").expect("a total").1;
+            rest[..rest.find(',').unwrap()].parse::<usize>().unwrap()
+        };
+        // A folder's own entries, and with `subfolders` all that is below it.
+        assert_eq!(total(&[("folder", r"D:\data")]), 2);
+        assert_eq!(total(&[("folder", r"D:\data"), ("subfolders", "1")]), 652);
+        assert_eq!(total(&[("folder", r"D:\data"), ("subfolders", "1"), ("search", "report")]), 50);
+        assert_eq!(total(&[("folder", r"D:\data\docs"), ("subfolders", "1"), ("search", "wide")]), 0);
+        // (the same text without `subfolders` is another result, not the cached one)
+        assert_eq!(total(&[("folder", r"D:\data"), ("search", "report")]), 0);
+        // The type buttons: a name for a search, applied apart from the text (also a regex).
+        assert_eq!(total(&[("filter", "folder")]), 3);
+        assert_eq!(total(&[("filter", "file"), ("search", "report0")]), 10);
+        assert_eq!(total(&[("filter", "folder"), ("search", "report0")]), 0);
+        assert_eq!(total(&[("filter", "file"), ("search", r"^report0\d"), ("regex", "1"), ("folder", r"D:\data"), ("subfolders", "1")]), 10);
+        // A name the server doesn't know is no filter, and never search text of the visitor's.
+        assert_eq!(total(&[("filter", "content:x"), ("search", "report0")]), 10);
     }
 
     #[test]

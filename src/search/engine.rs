@@ -22,6 +22,8 @@ pub struct Options {
     /// Only entries directly in this folder (a full path), e.g. a folder page. Kept apart
     /// from the query text so it also applies when the text is one regular expression.
     pub within: Option<String>,
+    /// With `within`: also what is in its subfolders, at any depth (a search on a folder page).
+    pub deep: bool,
     /// A further search in the normal syntax that results must also match, such as the
     /// window's file-type filter (`ext:mp3;wav…`). Kept apart from the query text like
     /// `within`: with Regex on, the text is one regular expression and can't carry it.
@@ -368,6 +370,8 @@ enum Test {
     FolderOnly,
     /// Folders whose bit is set (precomputed, e.g. `child:`).
     DirBits(Arc<Vec<u64>>),
+    /// Entries whose parent folder's bit is set (precomputed: a folder and all below it).
+    Under(Arc<Vec<u64>>),
     /// Folders by child count (precomputed counts).
     ChildCount(Arc<Vec<u32>>, i64, i64),
     Content(ContentMatcher),
@@ -532,7 +536,7 @@ fn cost(n: &CNode) -> u32 {
         CNode::Leaf(l) => {
             let base = match l.test {
                 Test::FileOnly | Test::FolderOnly | Test::Root | Test::Attrib { .. } | Test::Size(..) | Test::Date(..) | Test::DateC(..) | Test::DateA(..) | Test::Parent(..) => 1,
-                Test::Ext(_) | Test::Len(..) | Test::Empty(_) | Test::DirBits(_) | Test::ChildCount(..) => 2,
+                Test::Ext(_) | Test::Len(..) | Test::Empty(_) | Test::DirBits(_) | Test::Under(_) | Test::ChildCount(..) => 2,
                 Test::Content(_) => 100_000,
                 Test::Sub(_) | Test::Whole(_) | Test::StartWith(_) | Test::EndWith(_) => 4,
                 Test::PathSub(..) => 12,
@@ -582,7 +586,10 @@ impl Compiled {
             // A full path from the index (folder page): spaces at its ends belong to the name,
             // so "x\trail " must not list "x\trail".
             Some(folder) => match db.resolve_path_exact(folder) {
-                Some(pid) => both(CNode::Leaf(CLeaf { test: Test::Parent(pid), on_path: false, file_only: false, folder_only: false, memo: None }), root),
+                Some(pid) => {
+                    let test = if opts.deep { Test::Under(Arc::new(dirs_under(db, pid))) } else { Test::Parent(pid) };
+                    both(CNode::Leaf(CLeaf { test, on_path: false, file_only: false, folder_only: false, memo: None }), root)
+                }
                 None => CNode::Nothing,
             },
         };
@@ -908,6 +915,47 @@ fn dirs_with_child(db: &Db, pat: &str, case: bool) -> Vec<u64> {
     bits.into_iter().map(AtomicU64::into_inner).collect()
 }
 
+/// Bits of `top` and of every folder below it, at any depth. A folder's way up is walked only
+/// until a folder whose answer is known, so the whole pass visits each folder once.
+fn dirs_under(db: &Db, top: u32) -> Vec<u64> {
+    let bit = |v: &[u64], id: u32| v[id as usize / 64] & (1 << (id % 64)) != 0;
+    let set = |v: &mut [u64], id: u32| v[id as usize / 64] |= 1 << (id % 64);
+    let n = db.len();
+    let mut under = vec![0u64; n / 64 + 1];
+    let mut seen = under.clone();
+    if top as usize >= n {
+        return under;
+    }
+    set(&mut under, top);
+    set(&mut seen, top);
+    let mut chain: Vec<u32> = Vec::new();
+    for id in 0..n as u32 {
+        if !db.is_dir(id) || bit(&seen, id) {
+            continue;
+        }
+        chain.clear();
+        let mut cur = id;
+        let inside = loop {
+            if bit(&seen, cur) {
+                break bit(&under, cur);
+            }
+            chain.push(cur);
+            let p = db.parent(cur);
+            if p as usize >= n || db.flags(cur) & f::ROOT != 0 || chain.len() > 16384 {
+                break false;
+            }
+            cur = p;
+        };
+        for &c in &chain {
+            set(&mut seen, c);
+            if inside {
+                set(&mut under, c);
+            }
+        }
+    }
+    under
+}
+
 fn child_counts(db: &Db, files: bool, folders: bool) -> Vec<u32> {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     // Counted on several threads (it was the one part of a `childcount:` search that ran on
@@ -1061,6 +1109,10 @@ fn leaf_test(l: &CLeaf, db: &Db, id: u32, m: u64, s: &mut Scratch) -> bool {
         Test::FileOnly => !is_dir,
         Test::FolderOnly => is_dir,
         Test::DirBits(bits) => is_dir && bits.get(id as usize / 64).is_some_and(|w| w & (1 << (id % 64)) != 0),
+        Test::Under(bits) => {
+            let p = db.parent(id);
+            fl & f::ROOT == 0 && bits.get(p as usize / 64).is_some_and(|w| w & (1 << (p % 64)) != 0)
+        }
         Test::ChildCount(counts, a, b) => is_dir && in_range(counts.get(id as usize).copied().unwrap_or(0) as i64, *a, *b),
         Test::Content(cm) => {
             if is_dir || fl & f::OFFLINE != 0 {
@@ -2020,6 +2072,37 @@ mod tests {
         assert_eq!(names_opts(&db, "", &o(r"C:\w\trail"), SortKey::Name, true), vec!["in_plain.txt"]);
         assert_eq!(names_opts(&db, "", &o(r"c:\W\TRAIL\"), SortKey::Name, true), vec!["in_plain.txt"]);
         assert!(names_opts(&db, "", &o(r"C:\w\missing"), SortKey::Name, true).is_empty());
+    }
+
+    #[test]
+    fn within_folder_and_below() {
+        let mut db = Db::new();
+        let v = db.add_volume(VolKind::Folder, r"C:\w");
+        let r = db.volume(v).unwrap().root;
+        let a = db.add_child(r, "a", 0, f::DIR, 0);
+        let deep = db.add_child(a, "deep", 0, f::DIR, 0);
+        let other = db.add_child(r, "other", 0, f::DIR, 0);
+        db.add_child(a, "one.txt", 1, 0, 0);
+        db.add_child(deep, "two.txt", 1, 0, 0);
+        db.add_child(deep, "pic.jpg", 1, 0, 0);
+        db.add_child(other, "three.txt", 1, 0, 0);
+        // A second volume: nothing of it is below a folder of the first.
+        let v2 = db.add_volume(VolKind::Folder, r"D:\x");
+        let r2 = db.volume(v2).unwrap().root;
+        db.add_child(r2, "four.txt", 1, 0, 0);
+        db.commit();
+        let o = |f: &str| Options { within: Some(f.to_string()), deep: true, ..Default::default() };
+        assert_eq!(names_opts(&db, "", &o(r"C:\w\a"), SortKey::Name, true), vec!["deep", "one.txt", "pic.jpg", "two.txt"]);
+        assert_eq!(names_opts(&db, "txt", &o(r"C:\w\a"), SortKey::Name, true), vec!["one.txt", "two.txt"]);
+        assert_eq!(names_opts(&db, "txt", &o(r"C:\w"), SortKey::Name, true), vec!["one.txt", "three.txt", "two.txt"]);
+        assert_eq!(names_opts(&db, "", &o(r"C:\w\a\deep"), SortKey::Name, true), vec!["pic.jpg", "two.txt"]);
+        // With Regex on and a type filter: both stay apart from the folder.
+        let re = Options { regex: true, filter: Some("ext:txt".into()), ..o(r"C:\w\a") };
+        assert_eq!(names_opts(&db, "^t", &re, SortKey::Name, true), vec!["two.txt"]);
+        assert!(names_opts(&db, "", &o(r"C:\w\missing"), SortKey::Name, true).is_empty());
+        // Without `deep`, only the folder's own entries.
+        let flat = Options { within: Some(r"C:\w\a".into()), ..Default::default() };
+        assert_eq!(names_opts(&db, "", &flat, SortKey::Name, true), vec!["deep", "one.txt"]);
     }
 
     #[test]

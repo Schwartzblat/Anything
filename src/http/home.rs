@@ -93,17 +93,17 @@ const MAIN_CSS: &str = r#"/* Anything - web page customization.
    This file is loaded after the built-in styles, so whatever you put here wins.
    Uncomment and edit the examples, save, and refresh the browser. */
 
-/* Colors (the built-in page is driven by these variables) */
+/* Colors (the built-in page is driven by these variables). The page is light or dark as the
+   visitor's system is, or as they chose with the button: <html data-theme="light|dark">. */
 /*
 :root {
   --accent: #0f7b3f;
+  --accent-soft: #e2f3e8;
   --bg: #f6f7f2;
   --panel: #ffffff;
   --fg: #1d2330;
 }
-@media (prefers-color-scheme: dark) {
-  :root { --accent: #5ccf8a; --bg: #101512; --panel: #18201b; }
-}
+:root[data-theme=dark] { --accent: #5ccf8a; --accent-soft: #173524; --bg: #101512; --panel: #18201b; --fg: #e6ebe7; }
 */
 
 /* Font */
@@ -115,12 +115,16 @@ const MAIN_CSS: &str = r#"/* Anything - web page customization.
 .logo::before { content: url("/logo.png"); height: 24px; }
 */
 
-/* Hide the Path or Date Modified column */
+/* Hide the Folder or Date modified column */
 /* .c-path, td.path, th.c-path { display: none; } */
 /* .c-date, td.date, th.c-date { display: none; } */
 
-/* Taller rows */
-/* td { padding-top: 8px; padding-bottom: 8px; } */
+/* Taller rows, striped rows */
+/* td { padding-top: 10px; padding-bottom: 10px; } */
+/* :root { --rowalt: #f7f8fb; } :root[data-theme=dark] { --rowalt: #1c2027; } */
+
+/* Hide the type buttons */
+/* .chips { display: none; } */
 "#;
 
 const HEADER_HTML: &str = r#"<!-- header.html: HTML here is inserted at the top of every page. Example:
@@ -164,6 +168,8 @@ Anything.ini). Placeholders available in pages:
 
 Your own page can also use the JSON API directly:
   /api/search?search=<query>&offset=0&count=100&sort=name|path|size|date_modified&ascending=1
+  more options: folder=<path> (what is in a folder; with subfolders=1 all below it),
+  filter=folder|file|pic|video|audio|doc|zip|exe, case=1, wholeword=1, path=1, regex=1
 "#;
 
 /// Create the customization starter files in `dir` (existing files are left alone).

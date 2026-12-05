@@ -80,7 +80,10 @@ saver thread, and applies settings changes (the ini file is re-read when edited)
   builds: raise `PROTO` when the wire format changes. The pipe's access rules, client checks
   and limits are security boundaries.
 - **HTTP (`src/http`)**: a hand-written server with a JSON API compatible with Everything's.
-  The built-in page `index.html` is compiled in with `include_str!`. `agent.rs` is the
+  The built-in page `index.html` is compiled in with `include_str!`: one file, no build step,
+  nothing loaded from outside. It shows the indexed roots (`root:`), a folder (`folder=`) or a
+  search (below a folder with `subfolders=1`, one type with `filter=`). A home folder's
+  `main.css` overrides its class names and CSS variables: keep them when restyling. `agent.rs` is the
   plain-text API for AI agents (`/agent/*`) and the MCP endpoint (`POST /mcp`, the server's
   only POST); `json.rs` reads MCP requests. Keep agent answers short: they cost context.
   `zip.rs` sends a folder as one .zip, made while it is sent (stored, ZIP64, CRC on the way)
@@ -97,6 +100,10 @@ saver thread, and applies settings changes (the ini file is re-read when edited)
   names, never the default data folder (`%LOCALAPPDATA%\Anything`). GUI code is tested with
   hidden windows. Anything that installs the program or the service belongs in Windows
   Sandbox, not on the development machine.
+- **The web page is checked in a headless browser**, never in a window on the desktop: Edge
+  or Chrome with `--headless=new`, its own `--user-data-dir` and `--remote-debugging-port`
+  (screenshots, clicks and keys over the DevTools protocol), against `any serve --data-dir
+  <temp folder>` on another port with a made-up folder tree.
 - **Real NTFS access needs elevation** or the installed service. Unit tests and
   `any ntfs-bench` use synthetic MFT records (`src/index/ntfs/synth.rs`).
 - **Line endings** are set in `.gitattributes`: LF everywhere except `scripts\*.ps1`,

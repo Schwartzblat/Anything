@@ -1014,7 +1014,7 @@ unsafe fn start_search(g: &Gui, user: bool) {
     let _ = g.tx.send(Req {
         seq,
         query,
-        opts: Options { case: g.case.get(), whole_word: g.ww.get(), path: g.path.get(), regex: g.regex.get(), allow_content: true, within: None, filter },
+        opts: Options { case: g.case.get(), whole_word: g.ww.get(), path: g.path.get(), regex: g.regex.get(), allow_content: true, within: None, deep: false, filter },
         sort: g.sort.get(),
         asc: g.asc.get(),
     });

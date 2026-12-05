@@ -173,6 +173,7 @@ impl Find {
                 // Remote users must not be able to make this machine read every file.
                 allow_content: false,
                 within: a.str(&["folder"]).map(|f| f.trim().trim_matches('"').trim_end_matches('\\').to_string()).filter(|f| !f.is_empty()),
+                deep: false,
                 filter: None,
             },
             columns,

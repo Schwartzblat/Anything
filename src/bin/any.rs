@@ -93,7 +93,7 @@ fn load_db(a: &Args) -> Db {
 }
 
 fn opts(a: &Args) -> Options {
-    Options { case: a.has("--case"), whole_word: a.has("--ww"), path: a.has("--path"), regex: a.has("--regex"), allow_content: true, within: None, filter: None }
+    Options { case: a.has("--case"), whole_word: a.has("--ww"), path: a.has("--path"), regex: a.has("--regex"), allow_content: true, within: None, deep: false, filter: None }
 }
 
 fn mem_line(db: &Db) -> String {

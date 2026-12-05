@@ -23,8 +23,8 @@ searches finish in a few milliseconds, and a restart loads the saved index in 33
 * **Native Windows interface**: a virtual result list that handles millions of results, the
   real Explorer context menu, drag and drop, rename in place, bookmarks, export to TXT/CSV, a
   tray icon and a global hotkey. File icons are optional (*View → Show icons*).
-* **Web server**: live search, folder browsing and file download in the browser, plus a JSON
-  API compatible with Everything's.
+* **Web server**: live search, folder browsing, previews and downloads in the browser, on a
+  phone too, plus a JSON API compatible with Everything's.
 * **Exclusions**: folders by path or by name (`node_modules`, `*.cache`), file name wildcards,
   hidden and system files.
 * **`any.exe`**: search from the command line, or run the indexer and web server on a machine
@@ -88,16 +88,23 @@ dupe:  sizedupe:  count:100                   duplicate names, duplicate sizes, 
 Turn it on in *Tools → HTTP server…* (port 8080 by default) and open `http://<host>:8080/`. It
 serves only files that are in the index, answers only requests addressed to this computer's
 names or addresses (or names you list), limits each client, and can require a password. The
-password travels in plain text, so use it only on networks you trust. Images, video, audio,
-PDF and text open in the browser; HTML, SVG and XML files are always downloaded, so a page
-from the index can't run scripts on the server's site. A folder downloads as one .zip, made
-while it is sent (files are stored, not compressed), up to 10 GB: the size is worked out from
-the index first, and a bigger folder is refused (the limit is set in the same dialog). A home
-folder can override the page's CSS, scripts and HTML; *Create starter files* writes examples.
+password travels in plain text, so use it only on networks you trust.
+
+The page lists the indexed drives and shares to browse. Typing searches all of them, or on a
+folder's page that folder and everything below it; the buttons under the search box keep one
+type (pictures, video, documents…), and **?** shows the search syntax. Pictures, video, audio,
+PDF and text open in a preview over the list; HTML, SVG and XML files are always downloaded, so
+a page from the index can't run scripts on the server's site. A folder downloads as one .zip,
+made while it is sent (files are stored, not compressed), up to 10 GB: the size is worked out
+from the index first, and a bigger folder is refused (the limit is set in the same dialog). A
+home folder can override the page's CSS, scripts and HTML; *Create starter files* writes
+examples.
 
 ```
 GET /?search=<query>&json=1&offset=0&count=100&sort=name|path|size|date_modified|...&ascending=1
-GET /api/search?...     the same, always JSON (folders_first=1 lists folders first)
+GET /api/search?...     the same, always JSON (folders_first=1 lists folders first;
+                        folder=<path> lists a folder, with subfolders=1 all below it;
+                        filter=folder|file|pic|video|audio|doc|zip|exe)
 GET /api/status         entry count, index generation, status text
 ```
 
