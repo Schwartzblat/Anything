@@ -58,8 +58,7 @@ by UNC path. *Index → Health…* shows what each drive and share is doing: its
 whether changes are followed live, and the folders that couldn't be read.
 
 Settings and the index live in `%LOCALAPPDATA%\Anything` (or the `--data-dir` folder), with one
-running instance per data folder. Builds before 0.1 were called Better Everything; the first
-start copies their settings and index.
+running instance per data folder.
 
 Keys: **Enter** opens, **Ctrl+Shift+C** copies the path, **F2** renames, **Delete** sends to the
 Recycle Bin, **Ctrl+I / B / U / R** toggle match case, whole word, path and regex, **Ctrl+D**

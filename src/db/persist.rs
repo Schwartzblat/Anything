@@ -11,7 +11,14 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-const MAGIC: &[u8; 8] = b"BEVDB\0\0\x02";
+/// What an index file starts with.
+const MAGIC: &[u8; 8] = b"ANYDB\0\0\x02";
+/// Files of earlier builds start with five other capital letters before the same three bytes:
+/// they are read too. What follows (the version, the checksum, the checks on every array)
+/// decides whether such a file really is an index.
+fn is_marker(m: &[u8; 8]) -> bool {
+    m == MAGIC || (m[..5].iter().all(u8::is_ascii_uppercase) && m[5..] == MAGIC[5..])
+}
 /// 3: adds the optional date created / date accessed arrays. Version 2 files still load.
 /// 4: same layout as 3. Version 3 files may come from a build whose NTFS record tables were
 /// scrambled (a build's own compaction renumbered the entries but not the table), so their
@@ -325,7 +332,7 @@ pub fn load(path: &Path) -> io::Result<Db> {
     let mut r = HR { r: BufReader::with_capacity(1 << 20, f), h: Hasher::new(), remaining: total };
     let mut magic = [0u8; 8];
     r.get(&mut magic)?;
-    if &magic != MAGIC {
+    if !is_marker(&magic) {
         return Err(bad("not an Anything index (or old version)"));
     }
     let version = r.u32()?;
@@ -553,7 +560,7 @@ mod tests {
 
     /// The file as the writer of format versions 2 to 4 produced it before the hashing moved
     /// to a second thread, written out step by step: what an existing index.db holds.
-    fn reference_bytes(db: &Db, version: u32) -> Vec<u8> {
+    fn reference_bytes(db: &Db, version: u32, marker: &[u8; 8]) -> Vec<u8> {
         struct W {
             out: Vec<u8>,
             h: Hasher,
@@ -585,7 +592,7 @@ mod tests {
             }
         }
         let mut w = W { out: Vec::new(), h: Hasher::new() };
-        w.put(MAGIC);
+        w.put(marker);
         w.u32(version);
         w.u64(db.generation);
         w.array(db.names.len(), &db.names);
@@ -667,7 +674,7 @@ mod tests {
         let p = dir.join("t.db");
         // Today's writer produces the same bytes…
         save(&db, &p).unwrap();
-        let reference = reference_bytes(&db, VERSION);
+        let reference = reference_bytes(&db, VERSION, MAGIC);
         assert!(std::fs::read(&p).unwrap() == reference, "the saved file differs from the reference writer's");
         // …and the files of every version that is still read load with the same contents.
         let links = |db: &Db| {
@@ -676,8 +683,10 @@ mod tests {
             l
         };
         assert_eq!(links(&db), vec![(7, vec![3]), (9, vec![4, 5, 6, 10]), (11, vec![8])]);
-        for version in [4, 3, 2] {
-            std::fs::write(&p, reference_bytes(&db, version)).unwrap();
+        // (earlier builds began their files with other letters)
+        let earlier = b"OLDDB\0\0\x02";
+        for (version, marker) in [(4, MAGIC), (4, earlier), (3, earlier), (2, earlier)] {
+            std::fs::write(&p, reference_bytes(&db, version, marker)).unwrap();
             let l = load(&p).unwrap();
             assert_eq!(l.len(), db.len());
             assert!((0..db.len() as u32).all(|i| l.name_bytes(i) == db.name_bytes(i)));
@@ -686,6 +695,13 @@ mod tests {
             assert_eq!(links(&l), links(&db));
             assert_eq!(l.volumes[0].journal_id, if version == 4 { 5 } else { 0 });
         }
+        // A file that starts with something else is not an index, whatever follows.
+        assert!(is_marker(MAGIC) && is_marker(earlier));
+        for other in [b"anydb\0\0\x02", b"ANY01\0\0\x02", b"ANYDB\0\0\x03", b"\0\0\0\0\0\0\0\x02"] {
+            assert!(!is_marker(other), "{other:?}");
+        }
+        std::fs::write(&p, reference_bytes(&db, VERSION, b"anydb\0\0\x02")).unwrap();
+        assert!(load(&p).is_err());
         // Damage inside a large array, or a file cut short there, is still caught.
         let mut bytes = reference.clone();
         bytes[3_000_000] ^= 1;

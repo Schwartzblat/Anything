@@ -453,14 +453,11 @@ pub fn default_data_dir() -> PathBuf {
     let exe = crate::util::exe_path();
     if let Some(dir) = exe.parent() {
         if dir.join("portable.txt").exists() {
-            adopt_old_data(dir, dir);
             return dir.to_path_buf();
         }
     }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("Anything");
-    adopt_old_data(&base.join(OLD_NAME), &dir);
-    dir
+    base.join("Anything")
 }
 
 /// Where official releases look for updates: set when the release is built (the release
@@ -470,50 +467,9 @@ pub const BUILT_IN_UPDATE_URL: &str = match option_env!("ANY_UPDATE_URL") {
     None => "",
 };
 
-/// What the program was called before 0.1 was released ("Better Everything").
-const OLD_NAME: &str = "BetterEverything";
-
-/// The first time: copy (never move: the old copy may still be running) the settings and index
-/// of a build from before the rename, so nothing has to be set up or indexed again.
-fn adopt_old_data(old: &Path, new: &Path) {
-    let old_ini = old.join(format!("{OLD_NAME}.ini"));
-    if Config::path(new).exists() || !old_ini.exists() {
-        return;
-    }
-    if std::fs::create_dir_all(new).is_err() {
-        return;
-    }
-    if new.join("index.db").exists() || std::fs::copy(old.join("index.db"), new.join("index.db")).is_ok() || !old.join("index.db").exists() {
-        let _ = std::fs::copy(&old_ini, Config::path(new));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn adopts_data_from_before_the_rename() {
-        let base = std::env::temp_dir().join(format!("any_adopt_{}", std::process::id()));
-        let (old, new) = (base.join("old"), base.join("new"));
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("BetterEverything.ini"), "[general]\r\nregex=1\r\n").unwrap();
-        std::fs::write(old.join("index.db"), b"db").unwrap();
-        adopt_old_data(&old, &new);
-        assert_eq!(std::fs::read_to_string(Config::path(&new)).unwrap(), "[general]\r\nregex=1\r\n");
-        assert_eq!(std::fs::read(new.join("index.db")).unwrap(), b"db");
-        // Copied, not moved; and only the first time.
-        assert!(old.join("BetterEverything.ini").exists() && old.join("index.db").exists());
-        std::fs::write(old.join("index.db"), b"newer").unwrap();
-        adopt_old_data(&old, &new);
-        assert_eq!(std::fs::read(new.join("index.db")).unwrap(), b"db");
-        // Portable: the old settings file next to the new one.
-        std::fs::remove_file(Config::path(&new)).unwrap();
-        std::fs::write(new.join("BetterEverything.ini"), "[general]\r\n").unwrap();
-        adopt_old_data(&new, &new);
-        assert_eq!(std::fs::read_to_string(Config::path(&new)).unwrap(), "[general]\r\n");
-        let _ = std::fs::remove_dir_all(&base);
-    }
 
     #[test]
     fn roundtrip() {

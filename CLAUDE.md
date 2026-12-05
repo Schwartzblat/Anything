@@ -121,6 +121,3 @@ saver thread, and applies settings changes (the ini file is re-read when edited)
   with error 87. Listings fall back per share (`ListCompat`), and a refused folder watch gives
   way to one watch for the share. Test such changes with `ANY_SIM_LIST` against
   `\\localhost\C$\...`.
-- **The old name is deliberate where it remains.** The program was called "Better Everything"
-  before 0.1: `OLD_NAME` in `config.rs` copies settings from the old data folder, and index
-  files still start with the `BEVDB` magic.
