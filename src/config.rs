@@ -109,6 +109,8 @@ pub struct Config {
     pub http_username: String,
     pub http_password: String,
     pub http_allow_download: bool,
+    /// The largest folder sent as one .zip, in GB (0 = folders aren't sent).
+    pub http_zip_max_gb: u32,
     pub http_page_size: u32,
     /// Extra host names the web page may be reached by (comma-separated; "*" = any). IP
     /// addresses, localhost and this computer's own names always work.
@@ -164,6 +166,7 @@ impl Default for Config {
             http_username: String::new(),
             http_password: String::new(),
             http_allow_download: true,
+            http_zip_max_gb: 10,
             http_page_size: 100,
             http_hosts: String::new(),
             http_home: String::new(),
@@ -329,6 +332,7 @@ impl Config {
                 ("http", "username") => c.http_username = v,
                 ("http", "password") => c.http_password = v,
                 ("http", "allow_download") => c.http_allow_download = b(&v),
+                ("http", "zip_max_gb") => c.http_zip_max_gb = v.parse().unwrap_or(10),
                 ("http", "page_size") => c.http_page_size = v.parse().unwrap_or(100).clamp(10, 10000),
                 ("http", "hosts") => c.http_hosts = v,
                 ("http", "home") => c.http_home = v,
@@ -422,6 +426,8 @@ impl Config {
         s.push_str(&format!("username={}\r\n", esc(&self.http_username)));
         s.push_str(&format!("password={}\r\n", esc(&self.http_password)));
         s.push_str(&format!("allow_download={}\r\n", o(self.http_allow_download)));
+        s.push_str("; the largest folder downloaded as one .zip, in GB (0 = folders can't be downloaded)\r\n");
+        s.push_str(&format!("zip_max_gb={}\r\n", self.http_zip_max_gb));
         s.push_str(&format!("page_size={}\r\n", self.http_page_size));
         s.push_str("; other names the page is reached by (comma-separated, * = any); IP addresses and this computer's names always work\r\n");
         s.push_str(&format!("hosts={}\r\n", esc(&self.http_hosts)));

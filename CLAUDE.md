@@ -83,6 +83,9 @@ saver thread, and applies settings changes (the ini file is re-read when edited)
   The built-in page `index.html` is compiled in with `include_str!`. `agent.rs` is the
   plain-text API for AI agents (`/agent/*`) and the MCP endpoint (`POST /mcp`, the server's
   only POST); `json.rs` reads MCP requests. Keep agent answers short: they cost context.
+  `zip.rs` sends a folder as one .zip, made while it is sent (stored, ZIP64, CRC on the way)
+  from what the index lists; its size comes from the index first, and a folder over
+  `zip_max_gb` is refused before anything is sent.
 - **GUI (`src/gui`)**: raw Win32 through `windows-sys`, no framework. The result list is a
   virtual list view; dialogs are built from in-memory templates. `build.rs` writes the icon
   and manifest resource by hand (no `rc.exe`).

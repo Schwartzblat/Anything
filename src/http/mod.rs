@@ -24,6 +24,7 @@ mod agent;
 mod files;
 pub mod home;
 mod json;
+mod zip;
 
 use home::Home;
 
@@ -512,6 +513,8 @@ struct Request {
     query: Vec<(String, String)>,
     headers: Vec<(String, String)>,
     keep_alive: bool,
+    /// HTTP/1.1, which can take a body in chunks.
+    http11: bool,
     peer: Option<IpAddr>,
     body: Vec<u8>,
 }
@@ -607,7 +610,7 @@ fn read_request(r: &mut BufReader<TcpStream>, idle: Duration) -> io::Result<Opti
         Some(c) if c.contains("keep-alive") => true,
         _ => version == "HTTP/1.1",
     };
-    Ok(Some(Request { method, path, query, headers, keep_alive, peer: None, body: Vec::new() }))
+    Ok(Some(Request { method, path, query, headers, keep_alive, http11: version == "HTTP/1.1", peer: None, body: Vec::new() }))
 }
 
 /// Read the body a request announces (it must come within `HEADER_DEADLINE`, as the headers
@@ -851,9 +854,9 @@ fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
         respond(w, "405 Method Not Allowed", "text/plain", b"method not allowed", false, allow, false)?;
         return Ok(false);
     }
-    let (user, pass, allow_dl, page_size, hosts, port) = {
+    let (user, pass, allow_dl, page_size, hosts, port, zip_max) = {
         let c = ctx.shared.config.read();
-        (c.http_username.clone(), c.http_password.clone(), c.http_allow_download, c.http_page_size, c.http_hosts.clone(), c.http_port)
+        (c.http_username.clone(), c.http_password.clone(), c.http_allow_download, c.http_page_size, c.http_hosts.clone(), c.http_port, c.http_zip_max_gb as u64 * (1 << 30))
     };
     if let Some(h) = req.header("host") {
         if !host_allowed(h, &hosts) {
@@ -925,7 +928,7 @@ fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
         "/agent" | "/agent/" | "/llms.txt" | "/agent/search" | "/agent/read" | "/agent/file" | "/agent/health" | "/mcp" => {
             // This server as agents reach it, for the URLs in what they are told.
             let base = format!("http://{}", req.header("host").map(str::to_string).unwrap_or_else(|| format!("{}:{port}", local_host_name())));
-            let env = agent::Env { allow_dl, auth: !user.is_empty() || !pass.is_empty(), base, hosts };
+            let env = agent::Env { allow_dl, auth: !user.is_empty() || !pass.is_empty(), base, hosts, zip_max };
             return agent::route(ctx, req, w, &env);
         }
         _ => {}
@@ -935,7 +938,7 @@ fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
         // and the settings lock must not be held while waiting for it.
         let (dir, default_page, title, pf) = {
             let c = ctx.shared.config.read();
-            (c.http_home.clone(), c.http_default_page.clone(), c.http_title.clone(), PageFlags { allow_dl, dc: c.index_date_created, da: c.index_date_accessed })
+            (c.http_home.clone(), c.http_default_page.clone(), c.http_title.clone(), PageFlags { allow_dl, zip_max, dc: c.index_date_created, da: c.index_date_accessed })
         };
         (Home::new(&dir, &default_page, &title, &ctx.shared.data_dir), pf)
     };
@@ -986,6 +989,17 @@ fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream) -> io::Result<bool> {
         None => {
             respond(w, "404 Not Found", "text/plain; charset=utf-8", b"not found in index", keep, "", head)?;
             Ok(keep)
+        }
+        Some(_) if is_dir && req.qb(&["zip"]) => {
+            // The whole folder as one .zip (/C:/Users/me/?zip=1).
+            let plan = zip::prepare(&ctx.shared.read_db(), &full, allow_dl, zip_max);
+            match plan {
+                Ok(plan) => zip::send(w, req, &plan, zip_max),
+                Err((status, why)) => {
+                    respond(w, status, "text/plain; charset=utf-8", why.as_bytes(), keep, "", head)?;
+                    Ok(keep)
+                }
+            }
         }
         Some(_) if is_dir => {
             // Every folder is its own page (/C:/Users/), so the browser's Back button works.
@@ -1062,6 +1076,8 @@ struct FolderInfo {
     path: String,
     parent: String,
     root: String,
+    /// The size of everything in it.
+    size: u64,
 }
 
 impl FolderInfo {
@@ -1078,14 +1094,16 @@ impl FolderInfo {
             }
             root = db.name(cur).to_string();
         }
-        FolderInfo { path: full.to_string(), parent, root }
+        FolderInfo { path: full.to_string(), parent, root, size: db.size(id) }
     }
 }
 
-/// What a page may show: downloads allowed, date created / date accessed indexed.
+/// What a page may show: downloads allowed (and folders as .zip up to `zip_max` bytes), date
+/// created / date accessed indexed.
 #[derive(Clone, Copy)]
 struct PageFlags {
     allow_dl: bool,
+    zip_max: u64,
     dc: bool,
     da: bool,
 }
@@ -1095,11 +1113,13 @@ fn page_html(home: &Home, template: &str, folder: &FolderInfo, pf: PageFlags) ->
     // Escape '<' so a file or folder name containing "</script>" can't end the script element.
     let js = |s: &str| json_str(s).replace('<', "\\u003c");
     let init = format!(
-        "<script>window.ANY_INIT={{folder:{},parent:{},root:{},allowDownload:{},dateCreated:{},dateAccessed:{},host:{},title:{}}};</script>",
+        "<script>window.ANY_INIT={{folder:{},parent:{},root:{},folderSize:{},allowDownload:{},zipLimit:{},dateCreated:{},dateAccessed:{},host:{},title:{}}};</script>",
         js(&folder.path),
         js(&folder.parent),
         js(&folder.root),
+        folder.size,
         pf.allow_dl,
+        if pf.allow_dl { pf.zip_max } else { 0 },
         pf.dc,
         pf.da,
         js(&host),
@@ -1696,6 +1716,7 @@ mod tests {
             query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             headers: Vec::new(),
             keep_alive: true,
+            http11: true,
             peer: None,
             body: Vec::new(),
         }
@@ -2032,7 +2053,10 @@ mod tests {
 
         // The guide, with this server's address in it.
         let (st, _, body) = get("/agent");
-        assert!(st.contains("200") && body.contains(&format!("http://{addr}/agent/search?q=")) && body.contains("QUERY SYNTAX"), "{body}");
+        assert!(
+            st.contains("200") && body.contains(&format!("http://{addr}/agent/search?q=")) && body.contains("QUERY SYNTAX") && body.contains("one .zip of all that is in it, up to 10 GB"),
+            "{body}"
+        );
 
         // Search: a header line, then full paths; folders end with \.
         let (st, _, body) = get("/agent/search?q=notes&n=2&columns=size");
@@ -2063,6 +2087,17 @@ mod tests {
         // Download: the file itself, as an attachment.
         let (st, headers, body) = get(&format!("/agent/file?path={}", enc(&notes1)));
         assert!(st.contains("200") && headers.contains("content-disposition: attachment") && body == "alpha\nbeta\ngamma\ndelta\n", "{st} {headers}");
+        // A folder: one .zip of all that is in it, in chunks.
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        s.write_all(format!("GET /agent/file?path={} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n", enc(&path)).as_bytes()).unwrap();
+        let mut reply = Vec::new();
+        s.read_to_end(&mut reply).unwrap();
+        let end = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&reply[..end]).to_ascii_lowercase();
+        assert!(head.contains("200 ok") && head.contains("transfer-encoding: chunked") && head.contains("application/zip"), "{head}");
+        let names: Vec<String> = zip::tests::unzip(&zip::tests::unchunk(&reply[end + 4..])).into_iter().map(|e| e.0).collect();
+        assert_eq!(names, ["big.log", "notes1.txt", "notes2.txt", "notes3.txt", "sub/", "tool.exe"]);
 
         // MCP over HTTP.
         let post =
@@ -2087,6 +2122,8 @@ mod tests {
         assert!(!err && text.ends_with("2 matching lines\n1:alpha\n4:delta\n"), "{text}");
         let (text, err) = call(5, "download", &format!(r#"{{"path":{}}}"#, json_str(&notes1)));
         assert!(!err && text.contains(&format!("curl -o 'notes1.txt' 'http://{addr}/")), "{text}");
+        let (text, err) = call(7, "download", &format!(r#"{{"path":{}}}"#, json_str(&path)));
+        assert!(!err && text.contains("(a folder: 5 files, 1 folder; about ") && text.ends_with("/?zip=1'\n"), "{text}");
         // A page of another site is turned away.
         assert!(post(
             r#"{"jsonrpc":"2.0","id":6,"method":"ping"}"#,
@@ -2113,6 +2150,8 @@ mod tests {
         assert!(get("/agent/search?q=report", false).0.contains("401"));
         assert!(get("/agent/search?q=report", true).2.starts_with("50 results;"));
         let (st, _, body) = get(&format!("/agent/read?path={}", percent_encode(r"D:\data\docs\report01.txt", false)), true);
+        assert!(st.contains("403") && body.contains("file download is disabled"), "{st} {body}");
+        let (st, _, body) = get(&format!("/agent/file?path={}", percent_encode(r"D:\data\docs\", false)), true);
         assert!(st.contains("403") && body.contains("file download is disabled"), "{st} {body}");
         let guide = get("/agent", true).2;
         assert!(guide.contains("turned off on this server") && guide.contains("curl -u USER:PASSWORD"), "{guide}");

@@ -4,7 +4,7 @@
 //!   GET  /agent, /llms.txt     how to use it
 //!   GET  /agent/search?q=…     results, one full path per line
 //!   GET  /agent/read?path=…    numbered lines of a text file, or only those matching grep=…
-//!   GET  /agent/file?path=…    the file itself, as a download
+//!   GET  /agent/file?path=…    the file itself, as a download (a folder: one .zip of it all)
 //!   POST /mcp                  MCP: the tools search, read_file and download
 //!
 //! Searches take the whole query syntax (filters, regex, …) as the web page does; `content:`
@@ -12,9 +12,10 @@
 //! the checks that apply to downloads apply to it.
 
 use super::json::{self, Json};
+use super::zip::{self, Plan};
 use super::{cached_search, file_refusal, host_allowed, json_str, open_served, path_to_url_into, respond, send_file, Ctx, Request, SearchSpec, SEARCH_LIMIT};
 use crate::search::{Options, SortKey};
-use crate::util::{format_local_time, thousands};
+use crate::util::{format_bytes, format_local_time, thousands};
 use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::net::TcpStream;
@@ -29,6 +30,8 @@ pub(super) struct Env {
     pub base: String,
     /// The extra names this server answers to (`hosts=`), to check where MCP requests come from.
     pub hosts: String,
+    /// The largest folder sent as one .zip, in bytes (0 = none).
+    pub zip_max: u64,
 }
 
 const DEFAULT_COUNT: usize = 20;
@@ -62,10 +65,17 @@ pub(super) fn route(ctx: &Ctx, req: &Request, w: &mut TcpStream, env: &Env) -> i
         "/agent/search" => Find::parse(&args).map(|f| search_text(ctx, &f)),
         "/agent/read" => ReadFile::parse(&args).and_then(|r| read_text(ctx, &r, env)),
         "/agent/health" => Ok(crate::index::health::report(&ctx.shared)),
-        "/agent/file" => match resolve_file(ctx, &args.str(&["path"]).unwrap_or_default(), env) {
-            Ok((full, _)) => return send_file(w, req, &full, head, false, true),
-            Err(f) => Err(f),
-        },
+        "/agent/file" => {
+            let path = args.str(&["path"]).unwrap_or_default();
+            match folder_zip(ctx, &path, env) {
+                Some(Ok(plan)) => return zip::send(w, req, &plan, env.zip_max),
+                Some(Err(f)) => Err(f),
+                None => match resolve_file(ctx, &path, env) {
+                    Ok((full, _)) => return send_file(w, req, &full, head, false, true),
+                    Err(f) => Err(f),
+                },
+            }
+        }
         _ => Ok(guide(ctx, env)),
     };
     let (status, text) = match answer {
@@ -286,7 +296,7 @@ fn resolve_file(ctx: &Ctx, path: &str, env: &Env) -> Result<(String, u64), Fail>
         return Err(Fail("404 Not Found", format!("not in the index: {path}")));
     };
     if db.is_dir(id) {
-        return Err(Fail::bad(format!("{path} is a folder: search with folder={path} to list it")));
+        return Err(Fail::bad(format!("{path} is a folder: search with folder={path} to list it (a download of it is one .zip)")));
     }
     let (full, size, reparse) = (db.path(id), db.size(id), db.flags(id) & crate::db::f::REPARSE != 0);
     drop(db);
@@ -300,9 +310,23 @@ fn resolve_file(ctx: &Ctx, path: &str, env: &Env) -> Result<(String, u64), Fail>
 fn download_command(full: &str, env: &Env) -> String {
     let mut url = env.base.clone();
     path_to_url_into(&mut url, full);
+    curl_command(&url, full.rsplit('\\').next().unwrap_or("file"), env)
+}
+
+fn curl_command(url: &str, name: &str, env: &Env) -> String {
     // In single quotes for any shell (bash, PowerShell); a quote in the name is left out.
-    let name = full.rsplit('\\').next().unwrap_or("file").replace('\'', "_");
-    format!("curl {}-o '{name}' '{url}'", if env.auth { "-u USER:PASSWORD " } else { "" })
+    format!("curl {}-o '{}' '{url}'", if env.auth { "-u USER:PASSWORD " } else { "" }, name.replace('\'', "_"))
+}
+
+/// The zip of the indexed folder at `path`, or why it can't be sent; None if `path` is not an
+/// indexed folder.
+fn folder_zip(ctx: &Ctx, path: &str, env: &Env) -> Option<Result<Plan, Fail>> {
+    let path = path.trim().trim_matches('"');
+    let db = ctx.shared.read_db();
+    if !db.resolve_path_exact(path).is_some_and(|id| db.is_dir(id)) {
+        return None;
+    }
+    Some(zip::prepare(&db, path, env.allow_dl, env.zip_max).map_err(|(status, why)| Fail(status, why)))
 }
 
 /// Which lines of a file to read.
@@ -444,7 +468,23 @@ fn read_text(ctx: &Ctx, r: &ReadFile, env: &Env) -> Result<String, Fail> {
 }
 
 fn download_text(ctx: &Ctx, a: &Args, env: &Env) -> Result<String, Fail> {
-    let (full, size) = resolve_file(ctx, &a.str(&["path"]).unwrap_or_default(), env)?;
+    let path = a.str(&["path"]).unwrap_or_default();
+    if let Some(plan) = folder_zip(ctx, &path, env) {
+        let plan = plan?;
+        let mut url = env.base.clone();
+        path_to_url_into(&mut url, &plan.folder);
+        url.push_str("/?zip=1");
+        let count = |n: usize, what: &str| format!("{} {what}{}", thousands(n as u64), if n == 1 { "" } else { "s" });
+        return Ok(format!(
+            "{}\\ (a folder: {}, {}; about {} as one .zip)\n{}\n",
+            plan.folder.trim_end_matches('\\'),
+            count(plan.files, "file"),
+            count(plan.folders, "folder"),
+            format_bytes(plan.estimate),
+            curl_command(&url, &zip::zip_name(&plan.folder), env)
+        ));
+    }
+    let (full, size) = resolve_file(ctx, &path, env)?;
     Ok(format!("{full} ({})\n{}\n", short_size(size), download_command(&full, env)))
 }
 
@@ -455,6 +495,11 @@ fn guide(ctx: &Ctx, env: &Env) -> String {
     let base = &env.base;
     let entries = thousands(ctx.shared.read_db().live() as u64);
     let read = if env.allow_dl { "" } else { "  (turned off on this server: file download is disabled)" };
+    let folders = match env.zip_max {
+        _ if !env.allow_dl => String::new(),
+        0 => "\n  Folders can't be downloaded from this server.".to_string(),
+        max => format!("\n  A folder comes as one .zip of all that is in it, up to {} GB (search with columns=size shows a folder's size).", max >> 30),
+    };
     let auth =
         if env.auth { "\nThis server needs a user name and password (HTTP Basic auth): curl -u USER:PASSWORD; for MCP add --header \"Authorization: Basic <base64 of USER:PASSWORD>\".\n" } else { "" };
     format!(
@@ -471,7 +516,7 @@ READ      {base}/agent/read?path=<full path>{read}
   Numbered lines of a text file. from=1  lines=200 (up to 2000)
   grep=<regex>  only the matching lines (add (?i) to ignore case), context=0..20 lines around them
 DOWNLOAD  {base}/agent/file?path=<full path>{read}
-  curl -G --data-urlencode "path=C:\dir\a b.pdf" -o "a b.pdf" {base}/agent/file
+  curl -fG --data-urlencode "path=C:\dir\a b.pdf" -o "a b.pdf" {base}/agent/file{folders}
 HEALTH    {base}/agent/health  what each indexed drive and folder is doing, and recent problems
 MCP       {base}/mcp  (Streamable HTTP; tools: search, read_file, download)
   Claude Code: claude mcp add --transport http anything {base}/mcp
@@ -528,8 +573,8 @@ const MCP_TOOLS: &str = r#"{"tools":[
 "grep":{"type":"string","description":"Regular expression: only matching lines (prefix (?i) to ignore case)"},
 "context":{"type":"integer","description":"Lines of context around each match (0-20)"}},"required":["path"]},
 "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-{"name":"download","title":"Download a file","description":"Get a curl command that downloads a file from the index to your own disk (its content does not pass through the conversation).","inputSchema":{"type":"object","properties":{
-"path":{"type":"string","description":"Full path, as search returns it"}},"required":["path"]},
+{"name":"download","title":"Download a file or folder","description":"Get a curl command that downloads a file from the index to your own disk (its content does not pass through the conversation). A folder comes as one .zip of all that is in it: the answer gives its number of files and size, or why it is refused (folders over the server's limit are).","inputSchema":{"type":"object","properties":{
+"path":{"type":"string","description":"Full path of a file or folder, as search returns it"}},"required":["path"]},
 "annotations":{"readOnlyHint":true,"openWorldHint":false}}]}"#;
 
 fn mcp_http(ctx: &Ctx, req: &Request, w: &mut TcpStream, env: &Env) -> io::Result<bool> {

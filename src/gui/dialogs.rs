@@ -532,10 +532,11 @@ const H_DEFPAGE_BROWSE: u16 = 211;
 const H_TITLE: u16 = 212;
 const H_TEMPLATES: u16 = 213;
 const H_OPEN_HOME: u16 = 214;
+const H_ZIP: u16 = 215;
 
 impl HttpDlg {
     pub fn template() -> Tpl {
-        let mut t = Tpl::new("HTTP Server", 300, 318);
+        let mut t = Tpl::new("HTTP Server", 300, 336);
         t.check("&Enable HTTP server (search from any browser on your network)", H_ENABLE, (8, 8, 284, 12));
         t.label("&Listen on (IP addresses, comma separated; 0.0.0.0 = all):", (8, 28, 284, 10));
         t.edit(H_BIND, (8, 39, 200, 14));
@@ -547,21 +548,24 @@ impl HttpDlg {
         t.label("Pass&word:", (16, 92, 50, 10));
         t.password(H_PASS, (70, 90, 214, 14));
         t.check("Allow opening and &downloading files", H_DL, (8, 116, 284, 12));
-        t.group("Web page", (8, 134, 284, 128));
-        t.label("Page &title:", (16, 149, 60, 10));
-        t.edit(H_TITLE, (80, 147, 204, 14));
-        t.label("&Home folder (files here override the built-in page: main.css, header.html, logos…):", (16, 167, 268, 18));
-        t.edit(H_HOME, (16, 186, 204, 14));
-        t.button("Browse...", H_HOME_BROWSE, (224, 185, 60, 15), false);
-        t.label("Default &page (a page in the home folder that replaces the built-in page):", (16, 206, 268, 10));
-        t.edit(H_DEFPAGE, (16, 217, 204, 14));
-        t.button("Browse...", H_DEFPAGE_BROWSE, (224, 216, 60, 15), false);
-        t.button("&Create starter files", H_TEMPLATES, (16, 239, 96, 15), false);
-        t.button("Open home &folder", H_OPEN_HOME, (116, 239, 84, 15), false);
-        t.label_id("", H_STATUS, (8, 270, 284, 20));
-        t.button("Open in &browser", H_OPEN, (8, 296, 76, 15), false);
-        t.button("OK", IDOK_, (176, 296, 56, 15), true);
-        t.button("Cancel", IDCANCEL_, (236, 296, 56, 15), false);
+        t.label("Folders as one .&zip, up to", (20, 135, 108, 10));
+        t.edit_num(H_ZIP, (130, 132, 32, 14));
+        t.label("GB (0 = never)", (166, 135, 100, 10));
+        t.group("Web page", (8, 152, 284, 128));
+        t.label("Page &title:", (16, 167, 60, 10));
+        t.edit(H_TITLE, (80, 165, 204, 14));
+        t.label("&Home folder (files here override the built-in page: main.css, header.html, logos…):", (16, 185, 268, 18));
+        t.edit(H_HOME, (16, 204, 204, 14));
+        t.button("Browse...", H_HOME_BROWSE, (224, 203, 60, 15), false);
+        t.label("Default &page (a page in the home folder that replaces the built-in page):", (16, 224, 268, 10));
+        t.edit(H_DEFPAGE, (16, 235, 204, 14));
+        t.button("Browse...", H_DEFPAGE_BROWSE, (224, 234, 60, 15), false);
+        t.button("&Create starter files", H_TEMPLATES, (16, 257, 96, 15), false);
+        t.button("Open home &folder", H_OPEN_HOME, (116, 257, 84, 15), false);
+        t.label_id("", H_STATUS, (8, 288, 284, 20));
+        t.button("Open in &browser", H_OPEN, (8, 314, 76, 15), false);
+        t.button("OK", IDOK_, (176, 314, 56, 15), true);
+        t.button("Cancel", IDCANCEL_, (236, 314, 56, 15), false);
         t
     }
 
@@ -584,6 +588,7 @@ impl Dlg for HttpDlg {
         set_text(h, H_USER, &self.cfg.http_username);
         set_text(h, H_PASS, &self.cfg.http_password);
         set_check(h, H_DL, self.cfg.http_allow_download);
+        set_text(h, H_ZIP, &self.cfg.http_zip_max_gb.to_string());
         set_text(h, H_TITLE, &self.cfg.http_title);
         set_text(h, H_HOME, &self.cfg.http_home);
         set_text(h, H_DEFPAGE, &self.cfg.http_default_page);
@@ -653,6 +658,10 @@ impl Dlg for HttpDlg {
                         return None;
                     }
                 };
+                let Ok(zip_max_gb) = get_text(h, H_ZIP).trim().parse::<u32>() else {
+                    message(h, "Please enter the largest folder download in GB (0 = folders can't be downloaded).", "HTTP Server", MB_ICONWARNING);
+                    return None;
+                };
                 let home = get_text(h, H_HOME).trim().to_string();
                 if !home.is_empty() && !std::path::Path::new(&normalize_folder_path(&home)).is_dir() {
                     message(h, "The home folder doesn't exist.", "HTTP Server", MB_ICONWARNING);
@@ -665,6 +674,7 @@ impl Dlg for HttpDlg {
                 self.cfg.http_username = get_text(h, H_USER);
                 self.cfg.http_password = get_text(h, H_PASS);
                 self.cfg.http_allow_download = is_checked(h, H_DL);
+                self.cfg.http_zip_max_gb = zip_max_gb;
                 self.cfg.http_title = get_text(h, H_TITLE).trim().to_string();
                 self.cfg.http_home = if home.is_empty() { String::new() } else { normalize_folder_path(&home) };
                 self.cfg.http_default_page = get_text(h, H_DEFPAGE).trim().to_string();

@@ -90,8 +90,10 @@ serves only files that are in the index, answers only requests addressed to this
 names or addresses (or names you list), limits each client, and can require a password. The
 password travels in plain text, so use it only on networks you trust. Images, video, audio,
 PDF and text open in the browser; HTML, SVG and XML files are always downloaded, so a page
-from the index can't run scripts on the server's site. A home folder can override the page's
-CSS, scripts and HTML; *Create starter files* writes examples.
+from the index can't run scripts on the server's site. A folder downloads as one .zip, made
+while it is sent (files are stored, not compressed), up to 10 GB: the size is worked out from
+the index first, and a bigger folder is refused (the limit is set in the same dialog). A home
+folder can override the page's CSS, scripts and HTML; *Create starter files* writes examples.
 
 ```
 GET /?search=<query>&json=1&offset=0&count=100&sort=name|path|size|date_modified|...&ascending=1
@@ -101,8 +103,31 @@ GET /api/status         entry count, index generation, status text
 
 AI agents (Claude and others) get the same in plain text that costs them little context:
 `http://<host>:8080/agent` explains it all (searches with the full syntax and regex, numbered
-lines or `grep` of a text file, downloads). It is also an MCP server:
+lines or `grep` of a text file, downloads of files and folders). It is also an MCP server:
 `claude mcp add --transport http anything http://<host>:8080/mcp`.
+
+To have Claude Code find files on a share through an Anything server instead of listing the
+share's folders (slow over the network), add these lines to a `CLAUDE.md` (a project's, or
+`~/.claude/CLAUDE.md` for all projects), replacing `<anything-server>` and `\\<nas>\<share>`:
+
+```markdown
+## Finding files on \\<nas>\<share>
+\\<nas>\<share> is indexed by Anything, running on http://<anything-server>:8080. Search it
+there instead of listing folders on the share (Glob, find and dir /s are slow over the
+network), and read and download files through it, with the paths it returns. Use curl
+(curl.exe in PowerShell):
+- Search: `curl -sG http://<anything-server>:8080/agent/search --data-urlencode "q=<query>"`
+  gives one full path per line. Anything's search syntax: `ext:pdf`, `size:>10mb`, `dm:lastweek`,
+  `regex:<re>`, and a term with `\` matches the path. Options: `-d n=100`, `-d offset=100`,
+  `-d group=1`, `-d sort=date_modified -d descending=1`.
+- Read a text file: `curl -sG http://<anything-server>:8080/agent/read --data-urlencode "path=<full path>"`,
+  adding `--data-urlencode "grep=<regex>"` for only the matching lines.
+- Download a file: `curl -fG http://<anything-server>:8080/agent/file --data-urlencode "path=<full path>" -o <name>`.
+- Download a folder: the same with the folder's path and `-o <name>.zip` gives one .zip of
+  everything in it, quicker than its files one by one. A folder over the server's size limit
+  (10 GB unless changed) is refused and curl fails with 403: download its subfolders instead.
+- All the options and the full syntax: `curl -s http://<anything-server>:8080/agent`
+```
 
 ## The service
 
@@ -140,6 +165,7 @@ enabled=0
 port=8080
 username=
 password=
+zip_max_gb=10
 ```
 
 ## Command line
