@@ -107,6 +107,10 @@ GET /api/search?...     the same, always JSON (folders_first=1 lists folders fir
 GET /api/status         entry count, index generation, status text
 ```
 
+A file or folder has the address `/C:/folder/name`, or `/UNC/server/share/name` on a share.
+Links made for Everything's HTTP server work too, as they are (`/C%3A/folder/name`,
+`/%5C%5Cserver/share/name`, a share's path with `%2F` for its separators).
+
 AI agents (Claude and others) get the same in plain text that costs them little context:
 `http://<host>:8080/agent` explains it all (searches with the full syntax and regex, numbered
 lines or `grep` of a text file, downloads of files and folders). It is also an MCP server:

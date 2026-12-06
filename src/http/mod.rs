@@ -709,12 +709,26 @@ fn path_to_url_into(out: &mut String, p: &str) {
     percent_encode_into(out, rest, true, true);
 }
 
+/// URL path (percent-decoded) -> file system path. Besides this server's own addresses
+/// ("/C:/a/b", "/UNC/srv/share/x") it reads the ones Everything's HTTP server writes, so links
+/// made for that server go on working here: there the ':' of a drive is %3A ("/C%3A/a/b"),
+/// the "\\" of a share is %5C%5C ("/%5C%5Csrv/share/x") and a '/' at the start is %2F. As in
+/// that server, after the address's own first '/' every '/' and '\' separates names, however
+/// it was written. Separators at the start begin a share's path, unless a drive follows.
 fn url_to_path(u: &str) -> String {
-    let u = u.trim_start_matches('/');
-    if let Some(r) = u.strip_prefix("UNC/") {
-        return format!(r"\\{}", r.replace('/', "\\"));
+    let p = u.strip_prefix('/').unwrap_or(u).replace('/', "\\");
+    let rest = p.trim_start_matches('\\');
+    let lead = p.len() - rest.len();
+    if lead < 2 {
+        if let Some(r) = rest.strip_prefix(r"UNC\") {
+            return format!(r"\\{r}");
+        }
     }
-    u.replace('/', "\\")
+    let drive = matches!(rest.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    if lead > 0 && !drive && !rest.is_empty() {
+        return format!(r"\\{rest}");
+    }
+    rest.to_string()
 }
 
 fn base64_decode(s: &str) -> Vec<u8> {
@@ -1667,6 +1681,115 @@ mod tests {
         assert_eq!(json_field(r#"{"name":"x\"y","path":"C:\\z"}"#, "path").as_deref(), Some(r"C:\z"));
         assert_eq!(json_str("שלום\u{1}\t\u{1f}é"), "\"שלום\\u0001\\t\\u001fé\"");
         assert_eq!(path_to_url(r"\\srv\c$\תיקייה\100% a+b#.txt"), "/UNC/srv/c%24/%D7%AA%D7%99%D7%A7%D7%99%D7%99%D7%94/100%25%20a%2Bb%23.txt");
+    }
+
+    /// A path as Everything's HTTP server writes it in a link: the '\' at the start of a
+    /// share's path stay and every other one becomes '/', then all but letters, digits, '/',
+    /// "-_.!~*'()" and bytes outside ASCII is escaped; a '/' at the very start too.
+    fn everything_url(path: &str) -> String {
+        let lead = path.len() - path.trim_start_matches('\\').len();
+        let text = format!("{}{}", &path[..lead], path[lead..].replace('\\', "/"));
+        let mut out = String::from("/");
+        for (i, c) in text.char_indices() {
+            if c.is_ascii_alphanumeric() || !c.is_ascii() || "-_.!~*'()".contains(c) || (c == '/' && i > 0) {
+                out.push(c);
+            } else {
+                out.push_str(&format!("%{:02X}", c as u32));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn everything_urls_are_read() {
+        let read = |url: &str| url_to_path(&percent_decode(url, false));
+        // As Everything writes them: a drive, a share, names with spaces and other signs.
+        assert_eq!(everything_url(r"C:\Users\a b\x.txt"), "/C%3A/Users/a%20b/x.txt");
+        assert_eq!(everything_url(r"\\domain.com\path\to\file.txt"), "/%5C%5Cdomain.com/path/to/file.txt");
+        for path in [r"C:", r"C:\Users\a b\x+y & 100%#.txt", r"\\domain.com\path\to\file.txt", r"\\srv\c$\תיקייה\a 'b' (1).txt", r"\\UNC\share\x"] {
+            assert_eq!(read(&everything_url(path)), path);
+            assert_eq!(read(&everything_url(path).to_lowercase()), path.to_lowercase(), "escapes in small letters");
+            // (this server's own address for it, before and after)
+            assert_eq!(read(&path_to_url(path)), path);
+        }
+        // A share's path however its separators are written: each one escaped, as '/' or as
+        // '\', or (a browser turns a typed '\' into '/') not escaped at all.
+        for url in [
+            "/%2F%2Fdomain.com%2Fpath%2Fto%2Ffile.txt",
+            "/%5C%5Cdomain.com%5Cpath%5Cto%5Cfile.txt",
+            "/%2F/domain.com/path/to/file.txt",
+            "/%2f%2fdomain.com/path/to/file.txt",
+            "///domain.com/path/to/file.txt",
+            "//domain.com/path/to/file.txt",
+            "/%5Cdomain.com/path/to/file.txt",
+            "/UNC/domain.com/path/to/file.txt",
+            "//UNC/domain.com/path/to/file.txt",
+        ] {
+            assert_eq!(read(url), r"\\domain.com\path\to\file.txt", "{url}");
+        }
+        // A drive, with or without more separators than needed.
+        for url in ["/C%3A%5CUsers%5Cx.txt", "/C%3A%2FUsers%2Fx.txt", "/C:/Users/x.txt", "//C:/Users/x.txt", "///C%3A/Users/x.txt"] {
+            assert_eq!(read(url), r"C:\Users\x.txt", "{url}");
+        }
+        assert_eq!(read("/"), "");
+        assert_eq!(read("//"), "");
+        // (a folder named UNC is not a share)
+        assert_eq!(read("/C:/UNC/x"), r"C:\UNC\x");
+    }
+
+    /// Links made for Everything's HTTP server reach the same files and folders here.
+    #[test]
+    fn everything_urls_are_served() {
+        use crate::db::{f, VolKind};
+        let base = std::env::temp_dir().join(format!("any_ev_urls_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("a b+c.txt"), b"hello").unwrap();
+        let path = crate::util::normalize_folder_path(&base.display().to_string());
+        let mut db = Db::new();
+        let v = db.add_volume(VolKind::Folder, &path);
+        db.add_child(db.volume(v).unwrap().root, "a b+c.txt", 5, 0, 1_700_000_000);
+        // A share that is only in the index: its folders have pages; its files are never opened here.
+        let v = db.add_volume(VolKind::Folder, r"\\domain.example\path");
+        let to = db.add_child(db.volume(v).unwrap().root, "to", 0, f::DIR, 0);
+        db.add_child(to, "file 1.pdf", 9, 0, 1_700_000_000);
+        db.commit();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let cfg = crate::config::Config { http_bind: "127.0.0.1".into(), http_port: port, ..Default::default() };
+        let shared = Shared::new(base.clone(), cfg, db);
+        let server = Server::start(shared.clone()).unwrap();
+        let addr = format!("127.0.0.1:{port}");
+        let get = |target: &str| raw_request(&addr, &format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"));
+
+        // A file on a drive: "C%3A", and the file comes.
+        let url = everything_url(&format!(r"{path}\a b+c.txt"));
+        assert!(url.contains("%3A/") && url.ends_with("/a%20b%2Bc.txt"), "{url}");
+        let (st, _, body) = get(&url);
+        assert!(st.contains("200") && body == "hello", "{url}: {st} {body}");
+        // A share's folder, as Everything writes it and as other programs escape the same path.
+        let folder = r#"folder:"\\\\domain.example\\path\\to""#;
+        for url in [
+            "/%5C%5Cdomain.example/path/to",
+            "/%5c%5cDOMAIN.example/Path/to/?sort=name&ascending=1",
+            "/%2F%2Fdomain.example%2Fpath%2Fto",
+            "/%5C%5Cdomain.example%5Cpath%5Cto",
+            "///domain.example/path/to",
+            "/UNC/domain.example/path/to/",
+        ] {
+            let (st, _, body) = get(url);
+            assert!(st.contains("200") && body.contains(folder), "{url}: {st}");
+        }
+        // A share's file is found too. (With downloads off the answer says so before the file
+        // is opened: this share doesn't exist.)
+        shared.config.write().http_allow_download = false;
+        for url in [everything_url(r"\\domain.example\path\to\file 1.pdf").as_str(), "/%2F%2Fdomain.example%2Fpath%2Fto%2Ffile%201.pdf"] {
+            let (st, _, body) = get(url);
+            assert!(st.contains("403") && body.contains("download is disabled"), "{url}: {st} {body}");
+        }
+        assert!(get("/%5C%5Cdomain.example/path/to/file%202.pdf").0.contains("404"));
+        assert!(get("/%5C%5Cother.example/path/to/file%201.pdf").0.contains("404"));
+        server.stop();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

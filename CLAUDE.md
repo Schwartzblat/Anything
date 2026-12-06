@@ -80,6 +80,8 @@ saver thread, and applies settings changes (the ini file is re-read when edited)
   builds: raise `PROTO` when the wire format changes. The pipe's access rules, client checks
   and limits are security boundaries.
 - **HTTP (`src/http`)**: a hand-written server with a JSON API compatible with Everything's.
+  Links to files and folders made for Everything's server work here too (`url_to_path` reads
+  its `%3A`, `%5C%5C` and `%2F` forms; this server writes `/C:/…` and `/UNC/server/share/…`).
   The built-in page `index.html` is compiled in with `include_str!`: one file, no build step,
   nothing loaded from outside. It shows the indexed roots (`root:`), a folder (`folder=`) or a
   search (below a folder with `subfolders=1`, one type with `filter=`). A home folder's

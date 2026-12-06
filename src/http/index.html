@@ -438,7 +438,9 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
   function saveView() {
     // Safari throws once a page calls this more than 100 times in 30 s (fast typing): skip
     // that save rather than abort the caller (run() would not fill the screen with rows).
-    try { history.replaceState({ any: { y: scrollY, loaded: state.loaded } }, "", location.pathname + viewQuery()); } catch (e) {}
+    // (The whole address, not location.pathname: a folder reached as "//server/share", which
+    // the server reads as a share's path, would be taken for another site's address.)
+    try { history.replaceState({ any: { y: scrollY, loaded: state.loaded } }, "", location.href.replace(/[?#].*$/, "") + viewQuery()); } catch (e) {}
   }
 
   async function fetchPage(offset, seq) {
