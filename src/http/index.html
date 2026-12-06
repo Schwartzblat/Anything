@@ -45,6 +45,9 @@ header.bar-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;g
 .search kbd{position:absolute;right:10px;top:50%;margin-top:-10px;min-width:20px;height:20px;padding:0 5px;border:1px solid var(--line);border-radius:5px;font:11px/18px var(--mono);text-align:center;color:var(--faint);pointer-events:none}
 .search input:focus~kbd,.search input:not(:placeholder-shown)~kbd,.search input:placeholder-shown~#clear{display:none}
 #clear{position:absolute;right:6px;top:50%;margin-top:-13px;width:26px;height:26px}
+#go{display:none;position:absolute;right:36px;top:50%;margin-top:-12px;height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--accent);color:var(--on-accent);font-size:12px;font-weight:600;white-space:nowrap}
+body.unsent #go{display:block}
+body.unsent .search input{padding-right:104px}
 .icon-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:36px;height:36px;padding:0;border:0;border-radius:9px;background:none;color:var(--muted);text-decoration:none}
 .icon-btn:hover{background:var(--hover);color:var(--fg)}
 .tools{display:contents}
@@ -54,6 +57,7 @@ header.bar-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;g
 .toggles b{font:12.5px var(--mono)}
 .toggles button:hover{background:var(--hover);color:var(--fg)}
 .toggles button.on{background:var(--accent);color:var(--on-accent)}
+#auto.on{background:var(--accent-soft);color:var(--accent)}
 #help{margin-left:auto}
 [data-theme=dark] .t-moon,[data-theme=light] .t-sun{display:none}
 .progress{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;visibility:hidden}
@@ -225,6 +229,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
 <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></symbol>
 <symbol id="i-open" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5l-6 6M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/></symbol>
 <symbol id="i-help" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M6.2 6.4a1.9 1.9 0 1 1 2.7 1.7c-.6.3-.9.7-.9 1.3M8 11.6v.1"/></symbol>
+<symbol id="i-bolt" viewBox="0 0 16 16"><path d="M9.2 1.8 3.8 9.2h3.6l-.6 5 5.4-7.4H8.6z"/></symbol>
 <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/></symbol>
 <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.5 9.6A5.8 5.8 0 0 1 6.4 2.5a5.8 5.8 0 1 0 7.1 7.1z"/></symbol>
 <symbol id="i-opts" viewBox="0 0 16 16"><path d="M2.5 5h5M12 5h1.5M2.5 11H4M8.5 11h5"/><circle cx="9.8" cy="5" r="1.7"/><circle cx="6.2" cy="11" r="1.7"/></symbol>
@@ -247,6 +252,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
     <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
     <input id="q" type="search" aria-label="Search files and folders" placeholder="Search files and folders" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" autofocus>
     <kbd title="Press / to search">/</kbd>
+    <button id="go" type="button" title="Search (Enter)">Enter ↵</button>
     <button id="clear" class="icon-btn" type="button" title="Clear the search" aria-label="Clear the search"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
   <button id="menu" class="icon-btn" type="button" title="Options" aria-label="Options" aria-expanded="false"><svg class="i" aria-hidden="true"><use href="#i-opts"/></svg></button>
@@ -257,6 +263,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
       <button id="t-path" type="button" title="Match the full path, not only the name" aria-label="Match path" aria-pressed="false"><b>\</b><span>Match path</span></button>
       <button id="t-regex" type="button" title="Regular expression" aria-label="Regular expression" aria-pressed="false"><b>.*</b><span>Regular expression</span></button>
     </div>
+    <button id="auto" class="icon-btn on" type="button" title="Search as you type" aria-label="Search as you type" aria-pressed="true"><svg class="i" aria-hidden="true"><use href="#i-bolt"/></svg><span>Search as you type</span></button>
     <button id="help" class="icon-btn" type="button" title="Search syntax and keys" aria-label="Search syntax and keys"><svg class="i" aria-hidden="true"><use href="#i-help"/></svg><span>Search syntax</span></button>
     <button id="theme" class="icon-btn" type="button" title="Light or dark" aria-label="Light or dark"><svg class="i t-sun" aria-hidden="true"><use href="#i-sun"/></svg><svg class="i t-moon" aria-hidden="true"><use href="#i-moon"/></svg><span>Light or dark</span></button>
   </div>
@@ -320,8 +327,14 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
     case: params.get("case") === "1", ww: params.get("wholeword") === "1",
     path: params.get("path") === "1", regex: params.get("regex") === "1",
     filter: FILTERS.some(f => f[0] === params.get("filter")) ? params.get("filter") : "",
-    total: 0, loaded: 0, loading: false, seq: 0, rgen: -1, folder: INIT.folder || "", sel: -1
+    total: 0, loaded: 0, loading: false, seq: 0, rgen: -1, folder: INIT.folder || "", sel: -1,
+    // The search text of the list shown. The box can hold other text: typed and not
+    // searched yet (within a moment of typing, or until Enter with search-as-you-type off).
+    text: ""
   };
+  // Search as you type, or only on Enter: a choice kept in this browser (only "off" is stored).
+  let auto = true;
+  try { auto = localStorage.getItem("any-auto") !== "0"; } catch (e) {}
   // The results shown, in the order of the rows; the words to highlight in their names.
   let items = [], marks = [], lastMs = -1, entries = -1;
   q.value = params.get("search") || params.get("s") || "";
@@ -383,7 +396,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
 
   // With search text or a type chosen, the page searches: everything, or on a folder's page
   // that folder and all below it. Without, it lists the folder, or the indexed locations.
-  const searching = () => q.value.trim() !== "" || state.filter !== "";
+  const searching = () => state.text.trim() !== "" || state.filter !== "";
 
   // Where we are: this computer > volume or indexed folder > each subfolder. Every crumb is a page.
   function renderCrumbs() {
@@ -419,7 +432,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
       b.classList.toggle("on", b.dataset.f === state.filter);
       b.setAttribute("aria-pressed", b.dataset.f === state.filter);
     }
-    const text = q.value.trim();
+    const text = state.text.trim();
     document.title = (text ? text + " - " : "") + (state.folder ? folderName + " - " : "") + baseTitle;
   }
 
@@ -427,7 +440,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
   // Back/Forward return to the same view. Typing replaces the entry instead of adding one.
   function viewQuery() {
     const p = new URLSearchParams();
-    if (q.value) p.set("search", q.value);
+    if (state.text) p.set("search", state.text);
     if (state.filter) p.set("filter", state.filter);
     if (state.sort !== "name") p.set("sort", state.sort);
     if (!state.asc) p.set("ascending", "0");
@@ -446,7 +459,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
   async function fetchPage(offset, seq) {
     const p = new URLSearchParams({ offset, count: PAGE, sort: state.sort, ascending: state.asc ? 1 : 0, tab: TAB });
     if (searching()) {
-      p.set("search", q.value.trim());
+      p.set("search", state.text.trim());
       p.set("case", +state.case); p.set("wholeword", +state.ww); p.set("path", +state.path); p.set("regex", +state.regex);
       if (state.filter) p.set("filter", state.filter);
       if (state.folder) { p.set("folder", state.folder); p.set("subfolders", "1"); }
@@ -465,7 +478,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
   function terms() {
     const out = [];
     if (state.regex) return out;
-    for (const m of q.value.matchAll(/"([^"]*)"|(\S+)/g)) {
+    for (const m of state.text.matchAll(/"([^"]*)"|(\S+)/g)) {
       const t = m[1] !== undefined ? m[1] : /[:!|<>*?\\"]/.test(m[2]) ? "" : m[2];
       if (t.trim()) out.push(state.case ? t : t.toLowerCase());
     }
@@ -526,7 +539,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
   function showEmpty(errors, down) {
     empty.hidden = state.total > 0 && !down;
     if (empty.hidden) return;
-    const text = q.value.trim();
+    const text = state.text.trim();
     let icon = "search", h = "No results", p = "", btns = "";
     if (down) { icon = "host"; h = "Can't reach the server"; p = esc(errors[0]); btns = `<button type="button" class="btn" data-act="retry">Try again</button>`; }
     else if (errors.length) p = `<span class="err">${esc(errors.join("; "))}</span>`;
@@ -572,6 +585,9 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
     if (j.generation !== undefined) state.rgen = j.generation;
   }
 
+  // With search-as-you-type off, text that has not been searched yet shows a button to do so.
+  function unsent() { document.body.classList.toggle("unsent", !auto && q.value !== state.text); }
+
   // A search that takes a moment shows a moving line under the top bar. (The class goes on
   // <body>: a style for a bare .busy would apply to the whole page, hide it and take the
   // search box's focus, so the line itself is .progress.)
@@ -582,9 +598,13 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
     else document.body.classList.remove("busy");
   }
 
-  // `restore`: the rows and scroll position to come back to. `keepSel`: a refresh of the same view.
-  async function run(restore, keepSel) {
-    const seq = ++state.seq, sel = keepSel ? state.sel : -1;
+  // `restore`: the rows and scroll position to come back to. `refresh`: the same view again
+  // (the index changed): the search stays the one shown, whatever has been typed since, and
+  // so does the selection.
+  async function run(restore, refresh) {
+    const seq = ++state.seq, sel = refresh ? state.sel : -1;
+    if (!refresh) state.text = q.value;
+    unsent();
     state.loaded = 0; state.total = 0; state.loading = true;
     document.body.classList.toggle("browse", !searching());
     document.body.classList.toggle("roots", !searching() && !state.folder);
@@ -809,7 +829,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
     if (!body.firstChild) {
       body.innerHTML = "<p>Type any part of a name. Click an example to try it.</p>" +
         HELP.map(([title, list]) => `<h3>${title}</h3><div class="ex">` + list.map(([code, what]) => `<button type="button">${esc(code)}</button><span>${esc(what)}</span>`).join("") + "</div>").join("") +
-        `<h3>Keys</h3><div class="keys"><span><kbd>/</kbd> search</span><span><kbd>↑</kbd> <kbd>↓</kbd> select</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> clear</span>` +
+        `<h3>Keys</h3><div class="keys"><span><kbd>/</kbd> search</span><span><kbd>↑</kbd> <kbd>↓</kbd> select</span><span><kbd>Enter</kbd> search, or open the selected</span><span><kbd>Esc</kbd> clear</span>` +
         `<span><kbd>←</kbd> <kbd>→</kbd> in a preview</span><span><kbd>Alt</kbd> <kbd>↑</kbd> up one folder</span></div>`;
       body.addEventListener("click", e => {
         const b = e.target.closest(".ex button");
@@ -831,8 +851,23 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
     scrollTo(0, 0); run();
   });
   let timer = 0, saveTimer = 0;
-  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { scrollTo(0, 0); run(); }, 90); });
-  $("clear").addEventListener("click", () => { clearTimeout(timer); q.value = ""; q.focus(); scrollTo(0, 0); run(); });
+  const search = () => { clearTimeout(timer); scrollTo(0, 0); run(); };
+  q.addEventListener("input", () => { clearTimeout(timer); if (auto) timer = setTimeout(search, 90); else unsent(); });
+  $("go").addEventListener("click", () => { q.focus(); search(); });
+  const showAuto = () => {
+    $("auto").classList.toggle("on", auto);
+    $("auto").setAttribute("aria-pressed", auto);
+    $("auto").title = auto ? "Search as you type: on" : "Search as you type: off (press Enter to search)";
+  };
+  $("auto").addEventListener("click", () => {
+    auto = !auto;
+    try { if (auto) localStorage.removeItem("any-auto"); else localStorage.setItem("any-auto", "0"); } catch (e) {}
+    showAuto();
+    toast(auto ? "Searching as you type" : "Press Enter to search");
+    if (auto && q.value !== state.text) search(); else unsent();
+  });
+  showAuto();
+  $("clear").addEventListener("click", () => { q.value = ""; q.focus(); search(); });
   addEventListener("scroll", () => { fill(); clearTimeout(saveTimer); saveTimer = setTimeout(saveView, 200); }, { passive: true });
   const setHdr = () => document.documentElement.style.setProperty("--hdr", $("hdr").offsetHeight + "px");
   addEventListener("resize", () => { setHdr(); fill(); crumbs.scrollLeft = crumbs.scrollWidth; });
@@ -847,7 +882,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
       e.preventDefault();
       const next = e.key === "ArrowDown" ? Math.min(state.sel + 1, items.length - 1) : state.sel - 1;
       if (next < 0) { select(-1); scrollTo(0, 0); q.focus(); } else select(next);
-    } else if (e.key === "Enter" && at === q && state.sel < 0) { clearTimeout(timer); run(); }
+    } else if (e.key === "Enter" && at === q && (state.sel < 0 || q.value !== state.text)) { e.preventDefault(); search(); }
     else if (e.key === "Enter" && state.sel >= 0 && !e.target.closest("a,button,th")) { e.preventDefault(); openItem(state.sel); }
     else if (e.key === "Escape" && state.sel >= 0) { e.preventDefault(); select(-1); }
     else if (e.key === "Escape" && at === q && q.value) { e.preventDefault(); $("clear").click(); }

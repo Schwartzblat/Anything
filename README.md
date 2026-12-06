@@ -91,7 +91,9 @@ password travels in plain text, so use it only on networks you trust.
 
 The page lists the indexed drives and shares to browse. Typing searches all of them, or on a
 folder's page that folder and everything below it; the buttons under the search box keep one
-type (pictures, video, documents…), and **?** shows the search syntax. Pictures, video, audio,
+type (pictures, video, documents…), and **?** shows the search syntax. The lightning button
+turns searching while you type off, so that a search starts only when you press Enter (the
+browser remembers the choice). Pictures, video, audio,
 PDF and text open in a preview over the list; HTML, SVG and XML files are always downloaded, so
 a page from the index can't run scripts on the server's site. A folder downloads as one .zip,
 made while it is sent (files are stored, not compressed), up to 10 GB: the size is worked out
