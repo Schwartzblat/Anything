@@ -213,4 +213,22 @@ mod tests {
         assert!(!page.contains("{{TITLE}}"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A class the page's script puts on `<body>` for a state must be styled only as that
+    /// state (`body.busy .progress`). A rule for the bare class applies to the body itself:
+    /// `.busy` once hid the whole page, which also took the keyboard from the search box,
+    /// whenever a search took a moment.
+    #[test]
+    fn body_states_are_not_styled_on_their_own() {
+        let css = BUILTIN_PAGE.split("<style>").nth(1).unwrap().split("</style>").next().unwrap();
+        let states: Vec<&str> = BUILTIN_PAGE.split("document.body.classList.").skip(1).map(|call| call.split('"').nth(1).unwrap()).collect();
+        assert!(states.contains(&"busy") && states.contains(&"browse"), "{states:?}");
+        for state in states {
+            let class = format!(".{state}");
+            for (at, _) in css.match_indices(&class) {
+                let longer_name = css[at + class.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+                assert!(longer_name || css[..at].ends_with("body"), "{class} is styled on its own: {}", &css[at..at + 60]);
+            }
+        }
+    }
 }

@@ -56,9 +56,9 @@ header.bar-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;g
 .toggles button.on{background:var(--accent);color:var(--on-accent)}
 #help{margin-left:auto}
 [data-theme=dark] .t-moon,[data-theme=light] .t-sun{display:none}
-.busy{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;visibility:hidden}
-body.busy .busy{visibility:visible}
-.busy::before{content:"";position:absolute;left:0;width:35%;height:100%;border-radius:2px;background:var(--accent);animation:busy 1.1s ease-in-out infinite}
+.progress{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;visibility:hidden}
+body.busy .progress{visibility:visible}
+.progress::before{content:"";position:absolute;left:0;width:35%;height:100%;border-radius:2px;background:var(--accent);animation:busy 1.1s ease-in-out infinite}
 @keyframes busy{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
 
 /* Under it: where we are, the type filter, the count */
@@ -260,7 +260,7 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
     <button id="help" class="icon-btn" type="button" title="Search syntax and keys" aria-label="Search syntax and keys"><svg class="i" aria-hidden="true"><use href="#i-help"/></svg><span>Search syntax</span></button>
     <button id="theme" class="icon-btn" type="button" title="Light or dark" aria-label="Light or dark"><svg class="i t-sun" aria-hidden="true"><use href="#i-sun"/></svg><svg class="i t-moon" aria-hidden="true"><use href="#i-moon"/></svg><span>Light or dark</span></button>
   </div>
-  <div class="busy" aria-hidden="true"></div>
+  <div class="progress" aria-hidden="true"></div>
 </header>
 <nav class="bar" aria-label="Folder">
   <a id="up" class="icon-btn" title="Up one folder (Alt+↑)" aria-label="Up one folder" hidden><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></a>
@@ -570,7 +570,9 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
     if (j.generation !== undefined) state.rgen = j.generation;
   }
 
-  // A search that takes a moment shows a moving line under the top bar.
+  // A search that takes a moment shows a moving line under the top bar. (The class goes on
+  // <body>: a style for a bare .busy would apply to the whole page, hide it and take the
+  // search box's focus, so the line itself is .progress.)
   let busyTimer = 0;
   function busy(on) {
     clearTimeout(busyTimer);
