@@ -98,7 +98,7 @@ table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed}
 thead th{position:sticky;top:var(--hdr,59px);z-index:2;padding:9px 12px;background:var(--panel);box-shadow:inset 0 -1px 0 var(--line);text-align:left;font-weight:600;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;user-select:none;-webkit-user-select:none}
 thead th:hover,thead th[aria-sort$=ending]{color:var(--fg)}
 thead th .arrow{margin-left:5px;font-size:9px;color:var(--accent)}
-td{padding:7px 12px;border-bottom:1px solid var(--line-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+td{padding:7px 12px;border-bottom:1px solid var(--line-soft);vertical-align:top;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 tbody tr{background:var(--row);scroll-margin:calc(var(--hdr,59px) + 46px) 0 14px}
 tbody tr:nth-child(even){background:var(--rowalt)}
 tbody tr:hover{background:var(--hover)}
@@ -108,23 +108,29 @@ td.name{position:relative}
 td.name a{color:var(--fg);text-decoration:none}
 td.name a:hover bdi{color:var(--accent);text-decoration:underline}
 td.name a:visited{color:var(--fg)}
-td.path{direction:rtl;text-align:left} /* a path too long to fit is cut at its start: its end says more */
-td.path a{direction:ltr;unicode-bidi:isolate;color:var(--muted);text-decoration:none}
+td.path{white-space:normal;overflow-wrap:anywhere} /* a path too long for one line goes on below: after a \, where the script allows a break */
+td.path a{color:var(--muted);text-decoration:none}
 td.path a:hover{color:var(--accent);text-decoration:underline}
 td.size,th.size{text-align:right}
 td.size,td.date,td.dc,td.da{color:var(--muted);font-variant-numeric:tabular-nums}
 mark{border-radius:2px;background:var(--mark);color:inherit}
 .ic{margin-right:9px;vertical-align:-3px}
-.act{--at:var(--panel);position:absolute;right:0;top:0;bottom:0;display:none;align-items:center;gap:2px;padding:0 6px 0 24px;background:linear-gradient(90deg,transparent,var(--at) 18px)}
+.act{--at:var(--panel);position:absolute;right:0;top:0;height:calc(1.45em + 14px);display:none;align-items:center;gap:2px;padding:0 6px 0 24px;background:linear-gradient(90deg,transparent,var(--at) 18px)}
 tr:hover .act,tr.sel .act,tr:focus-within .act{display:flex}
 tr:hover .act{--at:var(--hover)}
 tr.sel .act{--at:var(--sel)}
 .act a,.act button{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:none;color:var(--muted)}
 .act a:hover,.act button:hover{background:var(--line);color:var(--fg)}
 @media (hover:none){.act{display:none!important}}
-.c-name{width:auto}.c-path{width:30%}.c-size{width:96px}.c-date,.c-dc,.c-da{width:150px}
+/* A search: the folder gets most of the room that size and dates leave, the name under a third
+   of it. A path is long and a name is short. (vw, not %: a column's calc() can't hold a %.) */
+body{--dc:150px;--da:150px}
+body.no-dc{--dc:0px}body.no-da{--da:0px}
+.c-name{width:max(220px,(100vw - 246px - var(--dc) - var(--da))*.3)}.c-path{width:auto}.c-size{width:96px}.c-date,.c-dc,.c-da{width:150px}
+body.browse .c-name{width:auto}
 body.no-dc .c-dc,body.no-dc td.dc,body.no-da .c-da,body.no-da td.da,body.browse .c-path,body.browse td.path,body.roots .c-date,body.roots td.date,body.roots .c-dc,body.roots td.dc,body.roots .c-da,body.roots td.da{display:none}
 body.roots td{padding-top:11px;padding-bottom:11px}
+body.roots .act{height:calc(1.45em + 22px)}
 .empty{padding:64px 24px 80px;text-align:center;color:var(--muted)}
 .empty>.i{width:42px;height:42px;stroke-width:1;color:var(--faint)}
 .empty h2{margin:12px 0 4px;font-size:16px;font-weight:600;color:var(--fg);overflow-wrap:anywhere}
@@ -175,8 +181,8 @@ dialog::backdrop{background:rgba(8,10,16,.55)}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
-@media (max-width:1100px){.c-da,td.da{display:none}}
-@media (max-width:900px){.c-dc,td.dc{display:none}.c-path{width:34%}}
+@media (max-width:1100px){body{--da:0px}.c-da,td.da{display:none}}
+@media (max-width:900px){body{--dc:0px}.c-dc,td.dc{display:none}}
 /* Phones: each row is the name, with size, date and folder on a second line */
 @media (max-width:720px){
 header.bar-top{gap:6px;padding:8px 10px}
@@ -204,7 +210,8 @@ tbody tr{display:flex;flex-wrap:wrap;gap:0 12px;padding:9px 12px 9px 39px;border
 td,body.roots td{display:block;padding:0;border:0;font-size:12.5px}
 td.name{flex:0 0 100%;overflow:visible;white-space:normal;word-break:break-word;overflow-wrap:anywhere;font-size:15px;text-indent:-27px}
 td.name .ic{margin-right:11px}
-td.path{order:1;flex:1;min-width:0}
+td.path{order:1;flex:0 0 100%}
+.act{height:100%}
 td.size{order:-1}td.name{order:-2}
 td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
 .pv-top{padding-left:12px}
@@ -502,7 +509,11 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
   // In a path with right-to-left names (Hebrew, Arabic) each folder is laid out on its own,
   // or two such folders in a row would trade places.
   const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
-  const pathHtml = p => RTL.test(p) ? p.split("\\").map(s => "<bdi>" + esc(s) + "</bdi>").join("\\") : esc(p);
+  // A long path may go on to the next line after any \ (but not inside the \\ a share starts with).
+  function pathHtml(p) {
+    const lead = /^\\*/.exec(p)[0], rtl = RTL.test(p);
+    return lead + p.slice(lead.length).split("\\").map(s => rtl ? "<bdi>" + esc(s) + "</bdi>" : esc(s)).join("\\<wbr>");
+  }
 
   function rowHtml(it) {
     const dir = it.type === "folder", full = fullPath(it);
@@ -516,8 +527,11 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
     if (state.folder && where === state.folder) where = "";
     else if (state.folder && where.startsWith(state.folder + "\\")) where = where.slice(state.folder.length + 1);
     const pathCell = where ? `<a href="${esc(folderUrl(it.path))}" title="${esc(it.path)}">${pathHtml(where)}</a>` : "";
-    return `<tr${dir ? ' class="dir"' : ""}><td class="name" title="${esc(full)}">${href ? `<a href="${esc(href)}">${label}</a>` : label}</td>` +
-           `<td class="path">${pathCell}</td><td class="size">${fmtSize(it.size, dir)}</td><td class="date">${fmtDate(it.date_modified)}</td>` +
+    // A result with no folder to show (an indexed location: its name is its whole path) has
+    // the folder's room for its name too.
+    const wide = !where && searching();
+    return `<tr${dir ? ' class="dir"' : ""}><td class="name"${wide ? ' colspan="2"' : ""} title="${esc(full)}">${href ? `<a href="${esc(href)}">${label}</a>` : label}</td>` +
+           `${wide ? "" : `<td class="path">${pathCell}</td>`}<td class="size">${fmtSize(it.size, dir)}</td><td class="date">${fmtDate(it.date_modified)}</td>` +
            `<td class="dc">${fmtDate(it.date_created)}</td><td class="da">${fmtDate(it.date_accessed)}</td></tr>`;
   }
 
@@ -608,6 +622,9 @@ td.size:empty,td.date:empty,.c-dc,td.dc,.c-da,td.da{display:none}
     state.loaded = 0; state.total = 0; state.loading = true;
     document.body.classList.toggle("browse", !searching());
     document.body.classList.toggle("roots", !searching() && !state.folder);
+    // Until the answer comes the rows shown are still a search's: without the folder column,
+    // a name over two columns would push the cells after it aside.
+    if (!searching()) for (const td of rows.querySelectorAll("td[colspan]")) td.removeAttribute("colspan");
     updateControls(); busy(true);
     try {
       const j = await fetchPage(0, seq);
